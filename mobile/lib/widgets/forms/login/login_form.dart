@@ -327,19 +327,24 @@ class LoginForm extends HookConsumerWidget {
       }
     }
 
-    // a QR code opened with the camera of the phone signs in right away, also while the login screen is open
-    useEffect(() {
+    // a QR code opened with the camera of the phone signs in right away, also while the login screen is open: after
+    // the frame, as it may come while the tree builds, and once
+    void takePendingQrLogin() {
       final qr = ref.read(pendingQrLoginProvider);
-      if (qr != null) {
-        ref.read(pendingQrLoginProvider.notifier).state = null;
-        WidgetsBinding.instance.addPostFrameCallback((_) => unawaited(loginWithQr(qr)));
+      if (qr == null || !context.mounted) {
+        return;
       }
+      ref.read(pendingQrLoginProvider.notifier).state = null;
+      unawaited(loginWithQr(qr));
+    }
+
+    useEffect(() {
+      WidgetsBinding.instance.addPostFrameCallback((_) => takePendingQrLogin());
       return null;
     }, []);
     ref.listen(pendingQrLoginProvider, (_, qr) {
       if (qr != null) {
-        ref.read(pendingQrLoginProvider.notifier).state = null;
-        unawaited(loginWithQr(qr));
+        WidgetsBinding.instance.addPostFrameCallback((_) => takePendingQrLogin());
       }
     });
 
