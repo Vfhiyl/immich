@@ -1,5 +1,7 @@
 package app.alextran.immich
 
+import app.alextran.immich.crash.CrashReportApi
+import app.alextran.immich.crash.CrashReportApiImpl
 import android.content.Context
 import android.content.Intent
 import android.os.Build
@@ -36,6 +38,8 @@ class MainActivity : FlutterFragmentActivity() {
   override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
     super.configureFlutterEngine(flutterEngine)
     registerPlugins(this, flutterEngine)
+    // ways to make the app crash, to test that crashes are recorded: debug builds only (see DebugHooks)
+    DebugHooks.attach(this, flutterEngine)
     flutterEngine.plugins.add(PasskeyPlugin())
   }
 
@@ -69,6 +73,7 @@ class MainActivity : FlutterFragmentActivity() {
 
       BackgroundWorkerFgHostApi.setUp(messenger, BackgroundWorkerApiImpl(ctx))
       ConnectivityApi.setUp(messenger, ConnectivityApiImpl(ctx))
+      CrashReportApi.setUp(messenger, CrashReportApiImpl(ctx))
 
       flutterEngine.plugins.add(ViewIntentPlugin())
       flutterEngine.plugins.add(backgroundEngineLockImpl)
