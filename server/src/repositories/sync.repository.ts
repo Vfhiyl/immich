@@ -180,6 +180,21 @@ export class BaseSync {
       .execute();
   }
 
+  /**
+  Where to cut the rows that belong to assets (exif, edits, metadata, text) so that the app gets no row before its
+  asset: each kind is cut at the moment the sync began (`nowId`) on its own, and an asset that changed since waits for
+  the next sync (its row is overwritten: no earlier version is left to send), so its rows wait too, and so do the
+  rows after the first of them, which the acknowledgement must not pass. `heldBack` finds the first such row (of the
+  rows of this sync, those whose asset changed since `nowId`); returns the `nowId` to use for the rows
+  */
+  protected async cutAtHeldBackAssets(
+    { nowId }: SyncQueryOptions,
+    heldBack: Promise<{ updateId: string } | undefined>,
+  ): Promise<string> {
+    const first = await heldBack;
+    return first ? first.updateId : nowId;
+  }
+
   protected upsertQuery<T extends keyof DB>(t: T, { nowId, ack }: SyncQueryOptions) {
     const { table, ref } = this.db.dynamic;
     const updateIdRef = ref(`${t}.updateId`);
@@ -573,8 +588,18 @@ class AssetFaceSync extends BaseSync {
 
 class AssetExifSync extends BaseSync {
   @GenerateSql({ params: [dummyQueryOptions], stream: true })
-  getUpserts(options: SyncQueryOptions) {
-    return this.upsertQuery('asset_exif', options)
+  async *getUpserts(options: SyncQueryOptions) {
+    const nowId = await this.cutAtHeldBackAssets(
+      options,
+      this.upsertQuery('asset_exif', options)
+        .innerJoin('asset', 'asset.id', 'asset_exif.assetId')
+        .where('asset.ownerId', '=', options.userId)
+        .where('asset.updateId', '>=', options.nowId)
+        .select('asset_exif.updateId')
+        .limit(1)
+        .executeTakeFirst(),
+    );
+    yield* this.upsertQuery('asset_exif', { ...options, nowId })
       .select(columns.syncAssetExif)
       .select('asset_exif.updateId')
       .where('assetId', 'in', (eb) => eb.selectFrom('asset').select('id').where('ownerId', '=', options.userId))
@@ -597,8 +622,18 @@ class AssetEditSync extends BaseSync {
   }
 
   @GenerateSql({ params: [dummyQueryOptions], stream: true })
-  getUpserts(options: SyncQueryOptions) {
-    return this.upsertQuery('asset_edit', options)
+  async *getUpserts(options: SyncQueryOptions) {
+    const nowId = await this.cutAtHeldBackAssets(
+      options,
+      this.upsertQuery('asset_edit', options)
+        .innerJoin('asset', 'asset.id', 'asset_edit.assetId')
+        .where('asset.ownerId', '=', options.userId)
+        .where('asset.updateId', '>=', options.nowId)
+        .select('asset_edit.updateId')
+        .limit(1)
+        .executeTakeFirst(),
+    );
+    yield* this.upsertQuery('asset_edit', { ...options, nowId })
       .select([...columns.syncAssetEdit, 'asset_edit.updateId'])
       .innerJoin('asset', 'asset.id', 'asset_edit.assetId')
       .where('asset.ownerId', '=', options.userId)
@@ -783,8 +818,20 @@ class PartnerAssetExifsSync extends BaseSync {
   }
 
   @GenerateSql({ params: [dummyQueryOptions], stream: true })
-  getUpserts(options: SyncQueryOptions) {
-    return this.upsertQuery('asset_exif', options)
+  async *getUpserts(options: SyncQueryOptions) {
+    const nowId = await this.cutAtHeldBackAssets(
+      options,
+      this.upsertQuery('asset_exif', options)
+        .innerJoin('asset', 'asset.id', 'asset_exif.assetId')
+        .where('asset.ownerId', 'in', (eb) =>
+          eb.selectFrom('partner').select(['sharedById']).where('sharedWithId', '=', options.userId),
+        )
+        .where('asset.updateId', '>=', options.nowId)
+        .select('asset_exif.updateId')
+        .limit(1)
+        .executeTakeFirst(),
+    );
+    yield* this.upsertQuery('asset_exif', { ...options, nowId })
       .select(columns.syncAssetExif)
       .select('asset_exif.updateId')
       .where('assetId', 'in', (eb) =>
@@ -907,8 +954,18 @@ class AssetMetadataSync extends BaseSync {
   }
 
   @GenerateSql({ params: [dummyQueryOptions, DummyValue.UUID], stream: true })
-  getUpserts(options: SyncQueryOptions, userId: string) {
-    return this.upsertQuery('asset_metadata', options)
+  async *getUpserts(options: SyncQueryOptions, userId: string) {
+    const nowId = await this.cutAtHeldBackAssets(
+      options,
+      this.upsertQuery('asset_metadata', options)
+        .innerJoin('asset', 'asset.id', 'asset_metadata.assetId')
+        .where('asset.ownerId', '=', userId)
+        .where('asset.updateId', '>=', options.nowId)
+        .select('asset_metadata.updateId')
+        .limit(1)
+        .executeTakeFirst(),
+    );
+    yield* this.upsertQuery('asset_metadata', { ...options, nowId })
       .select(['assetId', 'key', 'value', 'asset_metadata.updateId'])
       .innerJoin('asset', 'asset.id', 'asset_metadata.assetId')
       .where('asset.ownerId', '=', userId)
@@ -931,8 +988,18 @@ class AssetOcrSync extends BaseSync {
   }
 
   @GenerateSql({ params: [dummyQueryOptions, DummyValue.UUID], stream: true })
-  getUpserts(options: SyncQueryOptions, userId: string) {
-    return this.upsertQuery('asset_ocr', options)
+  async *getUpserts(options: SyncQueryOptions, userId: string) {
+    const nowId = await this.cutAtHeldBackAssets(
+      options,
+      this.upsertQuery('asset_ocr', options)
+        .innerJoin('asset', 'asset.id', 'asset_ocr.assetId')
+        .where('asset.ownerId', '=', userId)
+        .where('asset.updateId', '>=', options.nowId)
+        .select('asset_ocr.updateId')
+        .limit(1)
+        .executeTakeFirst(),
+    );
+    yield* this.upsertQuery('asset_ocr', { ...options, nowId })
       .select(columns.syncAssetOcr)
       .innerJoin('asset', 'asset.id', 'asset_ocr.assetId')
       .where('asset.ownerId', '=', userId)

@@ -493,6 +493,20 @@ limit
 
 -- SyncRepository.assetExif.getUpserts
 select
+  "asset_exif"."updateId"
+from
+  "asset_exif" as "asset_exif"
+  inner join "asset" on "asset"."id" = "asset_exif"."assetId"
+where
+  "asset_exif"."updateId" < $1
+  and "asset_exif"."updateId" > $2
+  and "asset"."ownerId" = $3
+  and "asset"."updateId" >= $4
+order by
+  "asset_exif"."updateId" asc
+limit
+  $5
+select
   "asset_exif"."assetId",
   "asset_exif"."description",
   "asset_exif"."exifImageWidth",
@@ -550,6 +564,20 @@ order by
   "asset_edit_audit"."id" asc
 
 -- SyncRepository.assetEdit.getUpserts
+select
+  "asset_edit"."updateId"
+from
+  "asset_edit" as "asset_edit"
+  inner join "asset" on "asset"."id" = "asset_edit"."assetId"
+where
+  "asset_edit"."updateId" < $1
+  and "asset_edit"."updateId" > $2
+  and "asset"."ownerId" = $3
+  and "asset"."updateId" >= $4
+order by
+  "asset_edit"."updateId" asc
+limit
+  $5
 select
   "asset_edit"."id",
   "asset_edit"."assetId",
@@ -678,6 +706,20 @@ order by
 
 -- SyncRepository.assetMetadata.getUpserts
 select
+  "asset_metadata"."updateId"
+from
+  "asset_metadata" as "asset_metadata"
+  inner join "asset" on "asset"."id" = "asset_metadata"."assetId"
+where
+  "asset_metadata"."updateId" < $1
+  and "asset_metadata"."updateId" > $2
+  and "asset"."ownerId" = $3
+  and "asset"."updateId" >= $4
+order by
+  "asset_metadata"."updateId" asc
+limit
+  $5
+select
   "assetId",
   "key",
   "value",
@@ -708,6 +750,20 @@ order by
   "asset_ocr_audit"."id" asc
 
 -- SyncRepository.assetOcr.getUpserts
+select
+  "asset_ocr"."updateId"
+from
+  "asset_ocr" as "asset_ocr"
+  inner join "asset" on "asset"."id" = "asset_ocr"."assetId"
+where
+  "asset_ocr"."updateId" < $1
+  and "asset_ocr"."updateId" > $2
+  and "asset"."ownerId" = $3
+  and "asset"."updateId" >= $4
+order by
+  "asset_ocr"."updateId" asc
+limit
+  $5
 select
   "asset_ocr"."id",
   "asset_ocr"."assetId",
@@ -1103,6 +1159,27 @@ order by
   "asset_exif"."updateId" asc
 
 -- SyncRepository.partnerAssetExif.getUpserts
+select
+  "asset_exif"."updateId"
+from
+  "asset_exif" as "asset_exif"
+  inner join "asset" on "asset"."id" = "asset_exif"."assetId"
+where
+  "asset_exif"."updateId" < $1
+  and "asset_exif"."updateId" > $2
+  and "asset"."ownerId" in (
+    select
+      "sharedById"
+    from
+      "partner"
+    where
+      "sharedWithId" = $3
+  )
+  and "asset"."updateId" >= $4
+order by
+  "asset_exif"."updateId" asc
+limit
+  $5
 select
   "asset_exif"."assetId",
   "asset_exif"."description",

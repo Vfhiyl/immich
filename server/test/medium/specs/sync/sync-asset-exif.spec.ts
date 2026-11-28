@@ -1,5 +1,9 @@
 import { Kysely } from 'kysely';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { SyncEntityType, SyncRequestType } from 'src/enum.js';
+import { AssetRepository } from 'src/repositories/asset.repository.js';
+import { SyncCheckpointRepository } from 'src/repositories/sync-checkpoint.repository.js';
+import { SyncRepository } from 'src/repositories/sync.repository.js';
 import { DB } from 'src/schema/index.js';
 import { SyncTestContext } from 'test/medium.factory.js';
 import { factory } from 'test/small.factory.js';
@@ -19,6 +23,41 @@ beforeAll(async () => {
 });
 
 describe(SyncRequestType.AssetExifsV1, () => {
+  it('should hold back the exif of an asset that changed after the sync began, and what follows it, for the next sync', async () => {
+    const { auth, ctx } = await setup();
+    const sync = ctx.get(SyncRepository);
+    const now = async () => {
+      // uuid v7 of now, a millisecond back: wait for the next one, so that what is written next comes after it
+      const { nowId } = await ctx.get(SyncCheckpointRepository).getNow();
+      await sleep(5);
+      return nowId;
+    };
+    const exifIds = async (nowId: string, ack?: string) => {
+      const rows = await Array.fromAsync(
+        sync.assetExif.getUpserts({ nowId, userId: auth.user.id, ack: ack ? ({ updateId: ack } as never) : undefined }),
+      );
+      return rows.map(({ assetId, updateId }) => ({ assetId, updateId }));
+    };
+    const { asset: before } = await ctx.newAsset({ ownerId: auth.user.id });
+    await ctx.newExif({ assetId: before.id, make: 'Canon' });
+    const { asset: changed } = await ctx.newAsset({ ownerId: auth.user.id });
+    await ctx.newExif({ assetId: changed.id, make: 'Canon' });
+    const { asset: after } = await ctx.newAsset({ ownerId: auth.user.id });
+    await ctx.newExif({ assetId: after.id, make: 'Canon' });
+
+    // the sync begins; then the thumbnail of one asset is made: the asset changes, its exif does not
+    const nowId = await now();
+    await ctx.get(AssetRepository).update({ id: changed.id, thumbhash: Buffer.from('thumbhash') });
+
+    // the asset is not sent (it changed after the sync began): neither is its exif, nor what comes after it
+    const first = await exifIds(nowId);
+    expect(first.map(({ assetId }) => assetId)).toEqual([before.id]);
+
+    // the next sync sends them, from the acknowledgement of the first one
+    const second = await exifIds(await now(), first[0].updateId);
+    expect(second.map(({ assetId }) => assetId)).toEqual([changed.id, after.id]);
+  });
+
   it('should detect and sync the first asset exif', async () => {
     const { auth, ctx } = await setup();
     const { asset } = await ctx.newAsset({ ownerId: auth.user.id });
