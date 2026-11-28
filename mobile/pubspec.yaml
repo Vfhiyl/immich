@@ -88,11 +88,9 @@ dependencies:
       url: https://github.com/mertalev/http
       ref: '58b03c756b81d16b3975a8ae4b91d25360123bb5'
       path: pkgs/cupertino_http/
+  # mertalev/http@549c24b0 (https://github.com/dart-lang/http/pull/1877), kept here to fix it: see packages/ok_http/IMMICH.md
   ok_http:
-    git:
-      url: https://github.com/mertalev/http
-      ref: '549c24b0a4d3881a9a44b70f4873450d43c1c4af' # https://github.com/dart-lang/http/pull/1877
-      path: pkgs/ok_http/
+    path: packages/ok_http
   freezed_annotation: ^3.1.0
 
 dev_dependencies:

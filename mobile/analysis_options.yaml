@@ -85,6 +85,7 @@ linter:
 analyzer:
   exclude:
     - generated/openapi/**
+    - packages/ok_http/**
     - build/**
     - lib/generated_plugin_registrant.dart
     - lib/**/*.g.dart
