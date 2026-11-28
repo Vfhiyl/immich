@@ -456,9 +456,37 @@ class OkHttpClient extends BaseClient {
 
     final responseCompleter = Completer<StreamedResponse>();
 
-    var reqBuilder = bindings.Request$Builder().url$1(requestUrl.toJString());
+    // The JNI global references of this request, released when it ends: a request makes a dozen, and its callbacks
+    // (which `implement` keeps in a static map until the Java side collects their proxies) hold them too, so the
+    // garbage collector would free them only long after. Android allows a process 51,200 of them, and aborts it when
+    // they run out (a backup of thousands of photos did).
+    final refs = <JObject>[];
+    T keep<T extends JObject>(T object) {
+      refs.add(object);
+      return object;
+    }
+
+    var isReleased = false;
+    // what has to end before the references go: the response (or the failure), and the request body if it streams
+    var pending = 1;
+    void releaseAll() {
+      if (isReleased) return;
+      isReleased = true;
+      for (final ref in refs.reversed) {
+        if (!ref.isReleased) ref.release();
+      }
+      refs.clear();
+    }
+
+    void ended() {
+      pending--;
+      if (pending == 0) releaseAll();
+    }
+
+    var reqBuilder = keep(bindings.Request$Builder());
+    keep(reqBuilder.url$1(keep(requestUrl.toJString())));
     request.headers.forEach((headerName, headerValue) {
-      reqBuilder.addHeader(headerName.toJString(), headerValue.toJString());
+      keep(reqBuilder.addHeader(keep(headerName.toJString()), keep(headerValue.toJString())));
     });
 
     // OkHttp doesn't allow a non-null RequestBody for GET and HEAD requests.
@@ -467,20 +495,21 @@ class OkHttpClient extends BaseClient {
     if (requestMethod != 'GET' && requestMethod != 'HEAD') {
       if (request is Request) {
         final requestBody = await bodyStream.toBytes();
-        reqBody = bindings.RequestBody.create$10(JByteArray.from(requestBody));
+        reqBody = keep(bindings.RequestBody.create$10(keep(JByteArray.from(requestBody))));
         profile?.requestData.bodySink.add(requestBody);
       } else {
-        reqBody = bindings.StreamingRequestBody(
+        reqBody = keep(bindings.StreamingRequestBody(
           null, // Content-Type is set via request headers (includes boundary etc.)
           request.contentLength ?? -1,
           65536, // 64KB pipe buffer
-        );
+        ));
+        pending++;
       }
     } else {
       reqBody = null;
     }
 
-    reqBuilder.method(requestMethod.toJString(), reqBody);
+    keep(reqBuilder.method(keep(requestMethod.toJString()), reqBody));
 
     // To configure the client per-request, we create a new client with the
     // builder associated with `_client`.
@@ -490,150 +519,181 @@ class OkHttpClient extends BaseClient {
     // `followRedirects` is set to `false` to handle redirects manually.
     // (Since OkHttp sets a hard limit of 20 redirects.)
     // https://github.com/square/okhttp/blob/54238b4c713080c3fd32fb1a070fb5d6814c9a09/okhttp/src/main/kotlin/okhttp3/internal/http/RetryAndFollowUpInterceptor.kt#L350
-    final reqConfiguredClient = bindings.RedirectInterceptor.Companion
-        .addRedirectInterceptor(
-            _client.newBuilder().followRedirects(false),
-            maxRedirects,
-            followRedirects, bindings.RedirectReceivedCallback.implement(
-                bindings.$RedirectReceivedCallback(
-          onRedirectReceived: (response, newLocation) {
-            profile?.responseData.addRedirect(HttpProfileRedirectData(
-              statusCode: response.code(),
-              method: response
-                  .request()
-                  .method()
-                  .toDartString(releaseOriginal: true),
-              location: newLocation.toDartString(releaseOriginal: true),
-            ));
-          },
-        )))
-        .callTimeout(configuration.callTimeout.inMilliseconds,
-            bindings.TimeUnit.MILLISECONDS)
-        .connectTimeout(configuration.connectTimeout.inMilliseconds,
-            bindings.TimeUnit.MILLISECONDS)
-        .readTimeout(configuration.readTimeout.inMilliseconds,
-            bindings.TimeUnit.MILLISECONDS)
-        .writeTimeout(configuration.writeTimeout.inMilliseconds,
-            bindings.TimeUnit.MILLISECONDS)
-        .build();
+    final redirectCallback = keep(bindings.RedirectReceivedCallback.implement(
+        bindings.$RedirectReceivedCallback(
+      onRedirectReceived: (response, newLocation) {
+        final redirectRequest = response.request();
+        profile?.responseData.addRedirect(HttpProfileRedirectData(
+          statusCode: response.code(),
+          method: redirectRequest.method().toDartString(releaseOriginal: true),
+          location: newLocation.toDartString(releaseOriginal: true),
+        ));
+        redirectRequest.release();
+        response.release();
+      },
+    )));
+    final milliseconds = keep(bindings.TimeUnit.MILLISECONDS);
+    final clientBuilder = keep(_client.newBuilder());
+    keep(clientBuilder.followRedirects(false));
+    keep(bindings.RedirectInterceptor.Companion.addRedirectInterceptor(
+        clientBuilder, maxRedirects, followRedirects, redirectCallback));
+    keep(clientBuilder.callTimeout(
+        configuration.callTimeout.inMilliseconds, milliseconds));
+    keep(clientBuilder.connectTimeout(
+        configuration.connectTimeout.inMilliseconds, milliseconds));
+    keep(clientBuilder.readTimeout(
+        configuration.readTimeout.inMilliseconds, milliseconds));
+    keep(clientBuilder.writeTimeout(
+        configuration.writeTimeout.inMilliseconds, milliseconds));
+    final reqConfiguredClient = keep(clientBuilder.build());
 
     // `enqueue()` schedules the request to be executed in the future.
     // https://square.github.io/okhttp/5.x/okhttp/okhttp3/-call/enqueue.html
     StreamController<List<int>>? respBodyStreamController;
-    bindings.AsyncInputStreamReader? reader;
+    var responseEnded = false;
+    void endResponse() {
+      if (responseEnded) return;
+      responseEnded = true;
+      ended();
+    }
 
-    final call = reqConfiguredClient.newCall(reqBuilder.build())
-      ..enqueue(bindings.Callback.implement(bindings.$Callback(
-        onResponse: (bindings.Call call, bindings.Response response) {
-          reader = bindings.AsyncInputStreamReader();
-          final bodyStreamController =
-              respBodyStreamController = StreamController<List<int>>();
+    final callback = keep(bindings.Callback.implement(bindings.$Callback(
+      onResponse: (bindings.Call call, bindings.Response response) {
+        keep(call);
+        keep(response);
+        final reader = keep(bindings.AsyncInputStreamReader());
+        final bodyStreamController =
+            respBodyStreamController = StreamController<List<int>>();
 
-          var responseHeaders = <String, String>{};
+        var responseHeaders = <String, String>{};
 
-          response.headers().toMultimap().forEach((key, value) {
-            responseHeaders[key.toDartString(releaseOriginal: true)] =
-                value.join(',');
-          });
+        final headers = keep(response.headers());
+        final multimap = keep(headers.toMultimap());
+        for (final entry in multimap.entries) {
+          final values = entry.value;
+          responseHeaders[entry.key.toDartString(releaseOriginal: true)] = [
+            for (final value in values) value.toDartString(releaseOriginal: true)
+          ].join(',');
+          values.release();
+        }
 
-          int? contentLength;
-          if (responseHeaders.containsKey('content-length')) {
-            contentLength = int.tryParse(responseHeaders['content-length']!);
+        int? contentLength;
+        if (responseHeaders.containsKey('content-length')) {
+          contentLength = int.tryParse(responseHeaders['content-length']!);
 
-            // To be conformant with RFC 2616 14.13, we need to check if the
-            // content-length is a non-negative integer.
-            if (contentLength == null || contentLength < 0) {
-              responseCompleter.completeError(ClientException(
-                  'Invalid content-length header', request.url));
-              return;
-            }
+          // To be conformant with RFC 2616 14.13, we need to check if the
+          // content-length is a non-negative integer.
+          if (contentLength == null || contentLength < 0) {
+            responseCompleter.completeError(ClientException(
+                'Invalid content-length header', request.url));
+            keep(response.body()!).close();
+            endResponse();
+            return;
           }
+        }
 
-          reader!.readAsync(
-              response.body()!.byteStream(),
-              bindings.DataCallback.implement(
-                bindings.$DataCallback(
-                  onDataRead: (bytesRead) {
-                    if (bodyStreamController.isClosed) return;
-                    final data = Uint8List(bytesRead.length);
-                    for (var i = 0; i < bytesRead.length; ++i) {
-                      data[i] = bytesRead[i];
-                    }
+        final dataCallback = keep(bindings.DataCallback.implement(
+          bindings.$DataCallback(
+            onDataRead: (bytesRead) {
+              if (bodyStreamController.isClosed) {
+                bytesRead.release();
+                return;
+              }
+              final signed = bytesRead.getRange(0, bytesRead.length);
+              bytesRead.release();
+              final data = Uint8List.view(
+                  signed.buffer, signed.offsetInBytes, signed.length);
 
-                    bodyStreamController.sink.add(data);
-                    profile?.responseData.bodySink.add(data);
-                  },
-                  onFinished: () {
-                    if (bodyStreamController.isClosed) return;
-                    bodyStreamController.sink.close();
-                    if (!profileRespClosed) {
-                      profile?.responseData.close();
-                      profileRespClosed = true;
-                    }
-                  },
-                  onError: (iOException) {
-                    if (bodyStreamController.isClosed) return;
-                    var exception =
-                        ClientException(iOException.toString(), request.url);
+              bodyStreamController.sink.add(data);
+              profile?.responseData.bodySink.add(data);
+            },
+            onFinished: () {
+              if (!bodyStreamController.isClosed) {
+                bodyStreamController.sink.close();
+                if (!profileRespClosed) {
+                  profile?.responseData.close();
+                  profileRespClosed = true;
+                }
+              }
+              endResponse();
+            },
+            onError: (iOException) {
+              if (!bodyStreamController.isClosed) {
+                var exception =
+                    ClientException(iOException.toString(), request.url);
 
-                    bodyStreamController.sink.addError(exception);
-                    addProfileError(profile, exception);
-                    profileRespClosed = true;
+                bodyStreamController.sink.addError(exception);
+                addProfileError(profile, exception);
+                profileRespClosed = true;
 
-                    bodyStreamController.sink.close();
-                  },
-                ),
-              ));
+                bodyStreamController.sink.close();
+              }
+              iOException.release();
+              endResponse();
+            },
+          ),
+        ));
+        final body = keep(response.body()!);
+        reader.readAsync(keep(body.byteStream()), dataCallback);
 
-          responseCompleter.complete(StreamedResponse(
-            bodyStreamController.stream,
-            response.code(),
-            reasonPhrase:
-                response.message().toDartString(releaseOriginal: true),
-            headers: responseHeaders,
-            request: request,
-            contentLength: contentLength,
-            isRedirect: response.isRedirect(),
-          ));
+        final reasonPhrase =
+            response.message().toDartString(releaseOriginal: true);
+        responseCompleter.complete(StreamedResponse(
+          bodyStreamController.stream,
+          response.code(),
+          reasonPhrase: reasonPhrase,
+          headers: responseHeaders,
+          request: request,
+          contentLength: contentLength,
+          isRedirect: response.isRedirect(),
+        ));
 
-          // Close profile request data for non-streaming requests (GET/HEAD).
-          // For streaming requests, _streamBody handles this.
-          if (reqBody is! bindings.StreamingRequestBody) {
-            unawaited(profile?.requestData.close());
-          }
-          profile?.responseData
-            ?..contentLength = contentLength
-            ..headersCommaValues = responseHeaders
-            ..isRedirect = response.isRedirect()
-            ..reasonPhrase =
-                response.message().toDartString(releaseOriginal: true)
-            ..startTime = DateTime.now()
-            ..statusCode = response.code();
-        },
-        onFailure: (bindings.Call call, JObject ioException) {
-          if (reqBody is bindings.StreamingRequestBody) reqBody.cancel();
-          if (responseCompleter.isCompleted) return;
+        // Close profile request data for non-streaming requests (GET/HEAD).
+        // For streaming requests, _streamBody handles this.
+        if (reqBody is! bindings.StreamingRequestBody) {
+          unawaited(profile?.requestData.close());
+        }
+        profile?.responseData
+          ?..contentLength = contentLength
+          ..headersCommaValues = responseHeaders
+          ..isRedirect = response.isRedirect()
+          ..reasonPhrase = reasonPhrase
+          ..startTime = DateTime.now()
+          ..statusCode = response.code();
+      },
+      onFailure: (bindings.Call call, JObject ioException) {
+        keep(call);
+        keep(ioException);
+        if (reqBody is bindings.StreamingRequestBody) reqBody.cancel();
+        if (!responseCompleter.isCompleted) {
           if (call.isCanceled()) {
             final error = RequestAbortedException(request.url);
             responseCompleter.completeError(error);
             addProfileError(profile, error);
             profileRespClosed = true;
-            return;
+          } else {
+            var msg = ioException.toString();
+            if (msg.contains('Redirect limit exceeded')) {
+              msg = 'Redirect limit exceeded';
+            }
+            var exception = ClientException(msg, request.url);
+            responseCompleter.completeError(exception);
+            addProfileError(profile, exception);
+            profileRespClosed = true;
           }
-          var msg = ioException.toString();
-          if (msg.contains('Redirect limit exceeded')) {
-            msg = 'Redirect limit exceeded';
-          }
-          var exception = ClientException(msg, request.url);
-          responseCompleter.completeError(exception);
-          addProfileError(profile, exception);
-          profileRespClosed = true;
-        },
-      )));
+        }
+        endResponse();
+      },
+    )));
+
+    final call = keep(reqConfiguredClient.newCall(keep(reqBuilder.build())))
+      ..enqueue(callback);
 
     // Register abort trigger to cancel the OkHttp call.
     if (request case Abortable(:final abortTrigger?)) {
       unawaited(abortTrigger.whenComplete(() {
+        // the request ended before: its references are gone
+        if (isReleased) return;
         call.cancel();
         if (reqBody is bindings.StreamingRequestBody) reqBody.cancel();
         if (!responseCompleter.isCompleted) {
@@ -658,8 +718,8 @@ class OkHttpClient extends BaseClient {
     // dispatcher thread when it's ready to send the body. The pipe
     // synchronizes the two sides.
     if (reqBody is bindings.StreamingRequestBody) {
-      unawaited(
-          _streamBody(bodyStream, reqBody, call, responseCompleter, profile));
+      unawaited(_streamBody(bodyStream, reqBody, call, responseCompleter, profile)
+          .whenComplete(ended));
     }
 
     return responseCompleter.future;
