@@ -2483,6 +2483,7 @@
   "storage_setup_problem_master_keys_invalid": "The master keys cannot be read",
   "storage_setup_works": "The storage configuration works.",
   "storage_usage": "{used} of {available} used",
+  "storage_used": "{used} used",
   "submit": "Submit",
   "success": "Success",
   "suggestions": "Suggestions",

@@ -11,6 +11,9 @@ abstract class ServerDiskInfo with _$ServerDiskInfo {
     required String diskSize,
     required String diskUse,
     required double diskUsagePercentage,
+
+    /// The photos are kept on object storage, which has no fixed size: what a user stores is shown instead
+    @Default(false) bool objectStorage,
   }) = _ServerDiskInfo;
 
   factory ServerDiskInfo.fromDto(ServerStorageResponseDto dto) => ServerDiskInfo(
@@ -18,5 +21,6 @@ abstract class ServerDiskInfo with _$ServerDiskInfo {
     diskSize: dto.diskSize,
     diskUse: dto.diskUse,
     diskUsagePercentage: dto.diskUsagePercentage,
+    objectStorage: dto.objectStorage,
   );
 }

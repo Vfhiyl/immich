@@ -11,6 +11,8 @@
   const serverInfo = $derived(query.data);
 
   let hasQuota = $derived(authManager.user.quotaSizeInBytes !== null);
+  // on object storage without a quota there is no limit to show: what the user stores
+  let isUnlimited = $derived(!hasQuota && !!serverInfo?.objectStorage);
   let availableBytes = $derived(
     (hasQuota && authManager.authenticated ? authManager.user.quotaSizeInBytes : serverInfo?.diskSizeRaw) || 0,
   );
@@ -26,14 +28,21 @@
 
 <div
   class="min-w-52 bg-light-100 p-4 text-sm"
-  title={$t('storage_usage', {
-    values: {
-      used: getByteUnitString(usedBytes, $locale, 3),
-      available: getByteUnitString(availableBytes, $locale, 3),
-    },
-  })}
+  title={isUnlimited
+    ? $t('storage_used', { values: { used: getByteUnitString(authManager.user.quotaUsageInBytes ?? 0, $locale, 3) } })
+    : $t('storage_usage', {
+        values: {
+          used: getByteUnitString(usedBytes, $locale, 3),
+          available: getByteUnitString(availableBytes, $locale, 3),
+        },
+      })}
 >
-  {#if serverInfo}
+  {#if serverInfo && isUnlimited}
+    <p class="font-medium text-immich-dark-gray dark:text-white">{$t('storage')}</p>
+    <p class="text-gray-500 dark:text-gray-300" data-testid="storage-used">
+      {$t('storage_used', { values: { used: getByteUnitString(authManager.user.quotaUsageInBytes ?? 0, $locale) } })}
+    </p>
+  {:else if serverInfo}
     <Meter
       size="tiny"
       class="bg-light-200"

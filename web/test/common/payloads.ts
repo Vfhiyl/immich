@@ -135,6 +135,7 @@ const storage = (overrides: Partial<ResponseOf<'getStorage'>> = {}): ResponseOf<
   diskUseRaw: 79_891_660_800,
   diskAvailableRaw: 27_482_521_600,
   diskUsagePercentage: 74.4,
+  objectStorage: false,
   ...overrides,
 });
 

@@ -55,6 +55,11 @@ const ServerStorageResponseSchema = z
     diskUseRaw: z.int().describe('Used disk space in bytes'),
     diskAvailableRaw: z.int().describe('Available disk space in bytes'),
     diskUsagePercentage: z.number().meta({ format: 'double' }).describe('Disk usage percentage (0-100)'),
+    objectStorage: z
+      .boolean()
+      .describe(
+        'Whether photos and videos are kept on object storage (S3, Azure), which has no fixed size: then the disk is not what they fill, and clients show what a user stores instead',
+      ),
   })
   .meta({ id: 'ServerStorageResponseDto' });
 

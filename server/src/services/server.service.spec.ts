@@ -16,6 +16,25 @@ describe(ServerService.name, () => {
   });
 
   describe('getStorage', () => {
+    it('should tell when the originals are on object storage, and still give the disk of the media location', async () => {
+      mocks.storageBackend.getWriteTarget.mockReturnValue({ kind: 'object' });
+      mocks.storage.checkDiskUsage.mockResolvedValue({ free: 200, available: 300, total: 500 });
+
+      await expect(sut.getStorage()).resolves.toEqual(
+        expect.objectContaining({ objectStorage: true, diskSizeRaw: 500 }),
+      );
+      expect(mocks.storageBackend.getWriteTarget).toHaveBeenCalledWith(StorageBackendRole.Originals);
+      expect(mocks.storage.checkDiskUsage).toHaveBeenCalledWith(expect.stringContaining('/data/library'));
+    });
+
+    it('should give the disk of the folder of a local backend of the originals', async () => {
+      mocks.storageBackend.getWriteTarget.mockReturnValue({ kind: 'folder', root: '/mnt/photos' });
+      mocks.storage.checkDiskUsage.mockResolvedValue({ free: 200, available: 300, total: 500 });
+
+      await expect(sut.getStorage()).resolves.toEqual(expect.objectContaining({ objectStorage: false }));
+      expect(mocks.storage.checkDiskUsage).toHaveBeenCalledWith('/mnt/photos');
+    });
+
     it('should return the disk space as B', async () => {
       mocks.storage.checkDiskUsage.mockResolvedValue({ free: 200, available: 300, total: 500 });
 
@@ -27,6 +46,7 @@ describe(ServerService.name, () => {
         diskUsagePercentage: 60,
         diskUse: '300 B',
         diskUseRaw: 300,
+        objectStorage: false,
       });
 
       expect(mocks.storage.checkDiskUsage).toHaveBeenCalledWith(expect.stringContaining('/data/library'));
@@ -43,6 +63,7 @@ describe(ServerService.name, () => {
         diskUsagePercentage: 60,
         diskUse: '293.0 KiB',
         diskUseRaw: 300_000,
+        objectStorage: false,
       });
 
       expect(mocks.storage.checkDiskUsage).toHaveBeenCalledWith(expect.stringContaining('/data/library'));
@@ -59,6 +80,7 @@ describe(ServerService.name, () => {
         diskUsagePercentage: 60,
         diskUse: '286.1 MiB',
         diskUseRaw: 300_000_000,
+        objectStorage: false,
       });
 
       expect(mocks.storage.checkDiskUsage).toHaveBeenCalledWith(expect.stringContaining('/data/library'));
@@ -79,6 +101,7 @@ describe(ServerService.name, () => {
         diskUsagePercentage: 60,
         diskUse: '279.4 GiB',
         diskUseRaw: 300_000_000_000,
+        objectStorage: false,
       });
 
       expect(mocks.storage.checkDiskUsage).toHaveBeenCalledWith(expect.stringContaining('/data/library'));
@@ -99,6 +122,7 @@ describe(ServerService.name, () => {
         diskUsagePercentage: 60,
         diskUse: '272.8 TiB',
         diskUseRaw: 300_000_000_000_000,
+        objectStorage: false,
       });
 
       expect(mocks.storage.checkDiskUsage).toHaveBeenCalledWith(expect.stringContaining('/data/library'));
@@ -119,6 +143,7 @@ describe(ServerService.name, () => {
         diskUsagePercentage: 60,
         diskUse: '266.5 PiB',
         diskUseRaw: 300_000_000_000_000_000,
+        objectStorage: false,
       });
 
       expect(mocks.storage.checkDiskUsage).toHaveBeenCalledWith(expect.stringContaining('/data/library'));

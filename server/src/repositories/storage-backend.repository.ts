@@ -409,6 +409,19 @@ export class StorageBackendRepository {
     return this.configured.size > 0;
   }
 
+  /**
+  Where new files of a role go: the media location (no backend), a folder of a disk (a local backend), or object
+  storage (S3, Azure), which has no fixed size
+  */
+  getWriteTarget(role: StorageBackendRole): { kind: 'media' } | { kind: 'folder'; root: string } | { kind: 'object' } {
+    const backendId = this.getBackendFor(role);
+    const config = backendId ? this.configs.get(backendId) : undefined;
+    if (!config) {
+      return { kind: 'media' };
+    }
+    return config.driver === StorageBackendDriver.Local ? { kind: 'folder', root: config.root } : { kind: 'object' };
+  }
+
   /** The backend that new files of a kind are written to, or undefined to write them to their path as before */
   getBackendFor(role: StorageBackendRole): string | undefined {
     return this.roles.get(role);

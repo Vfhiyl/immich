@@ -33,6 +33,7 @@ export const newStorageBackendRepositoryMock = (): Mocked<RepositoryInterface<St
     resolve: vitest.fn((file) => real.resolve(file)),
     toFileSource: vitest.fn((file) => real.toFileSource(file)),
     getBackendFor: vitest.fn((role) => real.getBackendFor(role)),
+    getWriteTarget: vitest.fn((role) => real.getWriteTarget(role)),
     hasConfiguredBackends: vitest.fn(() => real.hasConfiguredBackends()),
     getConfiguredBackends: vitest.fn(() => real.getConfiguredBackends()),
     describeConfiguration: vitest.fn(() => real.describeConfiguration()),

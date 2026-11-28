@@ -3633,6 +3633,8 @@ export type ServerStorageResponseDto = {
     diskUse: string;
     /** Used disk space in bytes */
     diskUseRaw: number;
+    /** Whether photos and videos are kept on object storage (S3, Azure), which has no fixed size: then the disk is not what they fill, and clients show what a user stores instead */
+    objectStorage: boolean;
 };
 export type ServerVersionResponseDto = {
     /** Highest feature level supported by the server, which increments independently of the release version */

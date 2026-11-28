@@ -32081,6 +32081,10 @@
             "maximum": 9007199254740991,
             "minimum": -9007199254740991,
             "type": "integer"
+          },
+          "objectStorage": {
+            "description": "Whether photos and videos are kept on object storage (S3, Azure), which has no fixed size: then the disk is not what they fill, and clients show what a user stores instead",
+            "type": "boolean"
           }
         },
         "required": [
@@ -32090,7 +32094,8 @@
           "diskSizeRaw",
           "diskUsagePercentage",
           "diskUse",
-          "diskUseRaw"
+          "diskUseRaw",
+          "objectStorage"
         ],
         "type": "object"
       },

@@ -152,6 +152,25 @@ class ImmichAppBarDialog extends HookConsumerWidget {
     }
 
     Widget buildStorageInformation() {
+      // on object storage without a quota there is no limit to show: what the user stores
+      if (user != null && !user.hasQuota && backupState.objectStorage) {
+        return Container(
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            spacing: 12,
+            children: [
+              Text(context.t.backup_controller_page_server_storage, style: context.textTheme.labelLarge),
+              Text(
+                context.t.storage_used(used: formatBytes(user.quotaUsageInBytes)),
+                key: const Key('storage-used'),
+                style: context.textTheme.bodySmall,
+              ),
+            ],
+          ),
+        );
+      }
+
       var percentage = backupState.diskUsagePercentage / 100;
       var usedDiskSpace = backupState.diskUse;
       var totalDiskSpace = backupState.diskSize;

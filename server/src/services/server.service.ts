@@ -66,8 +66,11 @@ export class ServerService extends BaseService {
   }
 
   async getStorage(): Promise<ServerStorageResponseDto> {
-    const libraryBase = StorageCore.getBaseFolder(StorageFolder.Library);
-    const diskInfo = await this.storageRepository.checkDiskUsage(libraryBase);
+    // the disk the originals fill: the media location's, or the folder of a local backend; on object storage, the
+    // media location's (which the server still needs), but the originals fill none
+    const target = this.storageBackendRepository.getWriteTarget(StorageBackendRole.Originals);
+    const folder = target.kind === 'folder' ? target.root : StorageCore.getBaseFolder(StorageFolder.Library);
+    const diskInfo = await this.storageRepository.checkDiskUsage(folder);
 
     const usagePercentage = (((diskInfo.total - diskInfo.free) / diskInfo.total) * 100).toFixed(2);
 
@@ -79,6 +82,7 @@ export class ServerService extends BaseService {
     serverInfo.diskSizeRaw = diskInfo.total;
     serverInfo.diskUseRaw = diskInfo.total - diskInfo.free;
     serverInfo.diskUsagePercentage = Number(usagePercentage);
+    serverInfo.objectStorage = target.kind === 'object';
     return serverInfo;
   }
 

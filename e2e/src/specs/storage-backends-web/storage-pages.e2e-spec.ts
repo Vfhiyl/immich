@@ -80,6 +80,16 @@ test.describe('storage pages', () => {
     }
   });
 
+  test('shows what the user stores, with no limit, when the originals are on object storage', async ({ page }) => {
+    await page.goto('/photos');
+
+    const used = page.getByTestId('storage-used');
+    await expect(used).toBeVisible();
+    await expect(used).toContainText(/used$/);
+    // not the disk of the server, which the originals do not fill
+    await expect(page.getByText(/ of .* used/)).toHaveCount(0);
+  });
+
   test('shows how storage is configured, without a way to change it', async ({ page }) => {
     await page.goto('/admin/storage');
 
