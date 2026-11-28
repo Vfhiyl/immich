@@ -38,27 +38,27 @@ abstract final class ImmichLogger {
     }
   }
 
+  /// The log as text, the newest first, as it is shared and sent to the server
+  static Future<String> export({String? startupError}) async {
+    final out = StringBuffer();
+    for (final m in await _read(startupError)) {
+      final created = m.createdAt;
+      final level = m.level.name.padRight(8);
+      final logger = (m.logger ?? "<UNKNOWN_LOGGER>").padRight(20);
+      final message = m.message;
+      final error = m.error == null ? "" : " ${m.error} |";
+      final stack = m.stack == null ? "" : "\n${m.stack!}";
+      out.write('$created | $level | $logger | $message |$error$stack\n');
+    }
+    return out.toString();
+  }
+
   static Future<void> shareLogs(BuildContext context, {String? startupError}) async {
     final tempDir = await getTemporaryDirectory();
     final dateTime = DateTime.now().toIso8601String();
     final filePath = '${tempDir.path}/Immich_log_$dateTime.log';
     final logFile = await File(filePath).create();
-    final io = logFile.openWrite();
-    try {
-      // Write messages
-      for (final m in await _read(startupError)) {
-        final created = m.createdAt;
-        final level = m.level.name.padRight(8);
-        final logger = (m.logger ?? "<UNKNOWN_LOGGER>").padRight(20);
-        final message = m.message;
-        final error = m.error == null ? "" : " ${m.error} |";
-        final stack = m.stack == null ? "" : "\n${m.stack!}";
-        io.write('$created | $level | $logger | $message |$error$stack\n');
-      }
-    } finally {
-      await io.flush();
-      await io.close();
-    }
+    await logFile.writeAsString(await export(startupError: startupError));
 
     if (!context.mounted) {
       return;

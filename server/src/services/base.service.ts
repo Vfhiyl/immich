@@ -15,6 +15,7 @@ import { ActivityRepository } from 'src/repositories/activity.repository.js';
 import { AlbumUserRepository } from 'src/repositories/album-user.repository.js';
 import { AlbumRepository } from 'src/repositories/album.repository.js';
 import { ApiKeyRepository } from 'src/repositories/api-key.repository.js';
+import { AppLogRepository } from 'src/repositories/app-log.repository.js';
 import { AppRepository } from 'src/repositories/app.repository.js';
 import { AssetEditRepository } from 'src/repositories/asset-edit.repository.js';
 import { AssetFileRepository } from 'src/repositories/asset-file.repository.js';
@@ -153,6 +154,7 @@ export const BASE_SERVICE_DEPENDENCIES = [
   FaceDecisionRepository,
   JobFailureRepository,
   JobHistoryRepository,
+  AppLogRepository,
   StorageRepository,
   SyncRepository,
   SyncCheckpointRepository,
@@ -229,6 +231,7 @@ export class BaseService {
     protected faceDecisionRepository: FaceDecisionRepository,
     protected jobFailureRepository: JobFailureRepository,
     protected jobHistoryRepository: JobHistoryRepository,
+    protected appLogRepository: AppLogRepository,
     protected storageRepository: StorageRepository,
     protected syncRepository: SyncRepository,
     protected syncCheckpointRepository: SyncCheckpointRepository,
@@ -314,6 +317,7 @@ export class BaseService {
       ctx.faceDecisionRepository,
       ctx.jobFailureRepository,
       ctx.jobHistoryRepository,
+      ctx.appLogRepository,
       ctx.storageRepository,
       ctx.syncRepository,
       ctx.syncCheckpointRepository,

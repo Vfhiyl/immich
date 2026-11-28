@@ -23,6 +23,7 @@ import { ActivityRepository } from 'src/repositories/activity.repository.js';
 import { AlbumUserRepository } from 'src/repositories/album-user.repository.js';
 import { AlbumRepository } from 'src/repositories/album.repository.js';
 import { ApiKeyRepository } from 'src/repositories/api-key.repository.js';
+import { AppLogRepository } from 'src/repositories/app-log.repository.js';
 import { AppRepository } from 'src/repositories/app.repository.js';
 import { AssetEditRepository } from 'src/repositories/asset-edit.repository.js';
 import { AssetFileRepository } from 'src/repositories/asset-file.repository.js';
@@ -310,6 +311,7 @@ export type ServiceOverrides = {
   faceDecision: FaceDecisionRepository;
   jobFailure: JobFailureRepository;
   jobHistory: JobHistoryRepository;
+  appLog: AppLogRepository;
   storage: StorageRepository;
   sync: SyncRepository;
   syncCheckpoint: SyncCheckpointRepository;
@@ -411,6 +413,7 @@ export const getMocks = () => {
     faceDecision: newFaceDecisionRepositoryMock(),
     jobFailure: newJobFailureRepositoryMock(),
     jobHistory: automock(JobHistoryRepository, { strict: false }),
+    appLog: automock(AppLogRepository, { strict: false }),
     storage: newStorageRepositoryMock(),
     sync: automock(SyncRepository),
     syncCheckpoint: automock(SyncCheckpointRepository),
@@ -498,6 +501,7 @@ export const newTestService = <T extends BaseService>(
     overrides.faceDecision || (mocks.faceDecision as As<FaceDecisionRepository>),
     overrides.jobFailure || (mocks.jobFailure as As<JobFailureRepository>),
     overrides.jobHistory || (mocks.jobHistory as As<JobHistoryRepository>),
+    overrides.appLog || (mocks.appLog as As<AppLogRepository>),
     overrides.storage || (mocks.storage as As<StorageRepository>),
     overrides.sync || (mocks.sync as As<SyncRepository>),
     overrides.syncCheckpoint || (mocks.syncCheckpoint as As<SyncCheckpointRepository>),

@@ -3,6 +3,7 @@ import { ActivityRepository } from 'src/repositories/activity.repository.js';
 import { AlbumUserRepository } from 'src/repositories/album-user.repository.js';
 import { AlbumRepository } from 'src/repositories/album.repository.js';
 import { ApiKeyRepository } from 'src/repositories/api-key.repository.js';
+import { AppLogRepository } from 'src/repositories/app-log.repository.js';
 import { AppRepository } from 'src/repositories/app.repository.js';
 import { AssetEditRepository } from 'src/repositories/asset-edit.repository.js';
 import { AssetFileRepository } from 'src/repositories/asset-file.repository.js';
@@ -124,6 +125,7 @@ export const repositories = [
   FaceDecisionRepository,
   JobFailureRepository,
   JobHistoryRepository,
+  AppLogRepository,
   JobBacklogRepository,
   StorageRepository,
   SyncRepository,

@@ -54,6 +54,20 @@ export type ActivityStatisticsResponseDto = {
     /** Number of likes */
     likes: number;
 };
+export type AppLogDto = {
+    appVersion: string | null;
+    createdAt: string;
+    device: string | null;
+    id: string;
+    /** Where the file is on the server's disk */
+    path: string;
+    reason: string;
+    /** Bytes of the file */
+    size: number;
+    userEmail: string;
+    userId: string;
+    userName: string;
+};
 export type AdminConfigDatabaseBackupDto = {
     /** Cron expression */
     cronExpression: string;
@@ -1665,6 +1679,14 @@ export type ApiKeyUpdateDto = {
     name?: string;
     /** List of permissions */
     permissions?: Permission[];
+};
+export type AppLogCreateDto = {
+    appVersion?: string;
+    /** The model and system of the phone */
+    device?: string;
+    /** The log, as the app exports it */
+    log: string;
+    reason: AppLogReason;
 };
 export type AssetFileResponseDto = {
     /** Creation date */
@@ -4656,6 +4678,28 @@ export function deleteActivity({ id }: {
     }));
 }
 /**
+ * Get the logs users sent from the app
+ */
+export function getAppLogs(opts?: Oazapfts.RequestOpts) {
+    return oazapfts.ok(oazapfts.fetchJson<{
+        status: 200;
+        data: AppLogDto[];
+    }>("/admin/app-logs", {
+        ...opts
+    }));
+}
+/**
+ * Delete a log sent from the app
+ */
+export function deleteAppLog({ id }: {
+    id: string;
+}, opts?: Oazapfts.RequestOpts) {
+    return oazapfts.ok(oazapfts.fetchText(`/admin/app-logs/${encodeURIComponent(id)}`, {
+        ...opts,
+        method: "DELETE"
+    }));
+}
+/**
  * Unlink all OAuth accounts
  */
 export function unlinkAllOAuthAccountsAdmin(opts?: Oazapfts.RequestOpts) {
@@ -5891,6 +5935,18 @@ export function rotateApiKey({ id }: {
         ...opts,
         method: "POST"
     }));
+}
+/**
+ * Send the log of the app
+ */
+export function createAppLog({ appLogCreateDto }: {
+    appLogCreateDto: AppLogCreateDto;
+}, opts?: Oazapfts.RequestOpts) {
+    return oazapfts.ok(oazapfts.fetchText("/app-logs", oazapfts.json({
+        ...opts,
+        method: "POST",
+        body: appLogCreateDto
+    })));
 }
 /**
  * Search asset files
@@ -9769,6 +9825,10 @@ export enum Permission {
     AdminUserDelete = "adminUser.delete",
     AdminSessionRead = "adminSession.read",
     AdminAuthUnlinkAll = "adminAuth.unlinkAll"
+}
+export enum AppLogReason {
+    Manual = "manual",
+    Crash = "crash"
 }
 export enum AssetFileType {
     Fullsize = "fullsize",

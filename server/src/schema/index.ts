@@ -36,6 +36,7 @@ import { AlbumUserAuditTable } from 'src/schema/tables/album-user-audit.table.js
 import { AlbumUserTable } from 'src/schema/tables/album-user.table.js';
 import { AlbumTable } from 'src/schema/tables/album.table.js';
 import { ApiKeyTable } from 'src/schema/tables/api-key.table.js';
+import { AppLogTable } from 'src/schema/tables/app-log.table.js';
 import { AssetAuditTable } from 'src/schema/tables/asset-audit.table.js';
 import { AssetAudioTable, AssetKeyframeTable, AssetVideoTable } from 'src/schema/tables/asset-av.table.js';
 import { AssetEditAuditTable } from 'src/schema/tables/asset-edit-audit.table.js';
@@ -194,6 +195,7 @@ export class ImmichDatabase {
     StorageDeletionTable,
     UploadSessionTable,
     LoginCodeTable,
+    AppLogTable,
     StorageMasterKeyTable,
     MachineLearningModelTable,
     AssetMachineLearningResultTable,
@@ -356,6 +358,7 @@ export interface DB {
   storage_deletion: StorageDeletionTable;
   upload_session: UploadSessionTable;
   login_code: LoginCodeTable;
+  app_log: AppLogTable;
   storage_master_key: StorageMasterKeyTable;
   ml_model: MachineLearningModelTable;
   asset_ml_result: AssetMachineLearningResultTable;

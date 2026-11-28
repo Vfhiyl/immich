@@ -26,6 +26,7 @@ import { ActivityRepository } from 'src/repositories/activity.repository.js';
 import { AlbumUserRepository } from 'src/repositories/album-user.repository.js';
 import { AlbumRepository } from 'src/repositories/album.repository.js';
 import { ApiKeyRepository } from 'src/repositories/api-key.repository.js';
+import { AppLogRepository } from 'src/repositories/app-log.repository.js';
 import { AssetEditRepository } from 'src/repositories/asset-edit.repository.js';
 import { AssetFileRepository } from 'src/repositories/asset-file.repository.js';
 import { AssetJobRepository } from 'src/repositories/asset-job.repository.js';
@@ -571,6 +572,7 @@ const newRealRepository = <T extends BaseServiceDeps[number]>(key: T, db: Kysely
     case FaceDecisionRepository:
     case JobFailureRepository:
     case JobHistoryRepository:
+    case AppLogRepository:
     case SyncRepository:
     case SyncCheckpointRepository:
     case SystemMetadataRepository:
@@ -655,6 +657,7 @@ const newMockRepository = <T>(key: ClassConstructor<T>) => {
     case FaceDecisionRepository:
     case JobFailureRepository:
     case JobHistoryRepository:
+    case AppLogRepository:
     case SystemMetadataRepository:
     case UploadSessionRepository:
     case UserRepository:

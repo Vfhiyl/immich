@@ -1,6 +1,7 @@
 import { ActivityController } from 'src/controllers/activity.controller.js';
 import { AlbumController } from 'src/controllers/album.controller.js';
 import { ApiKeyController } from 'src/controllers/api-key.controller.js';
+import { AppLogController } from 'src/controllers/app-log.controller.js';
 import { AppController } from 'src/controllers/app.controller.js';
 import { AssetFilesController } from 'src/controllers/asset-file.controller.js';
 import { AssetMediaController } from 'src/controllers/asset-media.controller.js';
@@ -63,6 +64,7 @@ export const controllers = [
   ActivityController,
   AlbumController,
   AppController,
+  AppLogController,
   AssetController,
   AssetFilesController,
   AssetMediaController,

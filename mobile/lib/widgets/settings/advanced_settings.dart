@@ -8,17 +8,48 @@ import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:immich_mobile/domain/services/log.service.dart';
 import 'package:immich_mobile/extensions/build_context_extensions.dart';
 import 'package:immich_mobile/generated/translations.g.dart';
+import 'package:immich_mobile/providers/api.provider.dart';
 import 'package:immich_mobile/providers/infrastructure/platform.provider.dart';
 import 'package:immich_mobile/providers/infrastructure/readonly_mode.provider.dart';
 import 'package:immich_mobile/providers/infrastructure/settings.provider.dart';
 import 'package:immich_mobile/repositories/permission.repository.dart';
+import 'package:immich_mobile/services/app_log_upload.service.dart';
 import 'package:immich_mobile/services/app_settings.service.dart';
 import 'package:immich_mobile/utils/bytes_units.dart';
 import 'package:immich_mobile/utils/hooks/app_settings_update_hook.dart';
+import 'package:immich_mobile/widgets/common/confirm_dialog.dart';
+import 'package:immich_mobile/widgets/common/immich_toast.dart';
 import 'package:immich_mobile/widgets/settings/custom_proxy_headers_settings/custom_proxy_headers_settings.dart';
 import 'package:immich_mobile/widgets/settings/ssl_client_cert_settings.dart';
 import 'package:immich_ui/immich_ui.dart';
 import 'package:logging/logging.dart';
+import 'package:openapi/api.dart';
+
+/// Sends the log to the server's administrators, after the user agreed
+Future<void> sendLog(BuildContext context, WidgetRef ref) async {
+  final confirmed = await showDialog<bool>(
+    context: context,
+    builder: (dialogContext) => ConfirmDialog(
+      title: context.t.app_log_send_title,
+      content: context.t.app_log_send_confirm,
+      ok: context.t.app_log_send_action,
+    ),
+  );
+  if (confirmed != true || !context.mounted) {
+    return;
+  }
+  try {
+    await AppLogUploadService(ref.read(apiServiceProvider)).send(AppLogReason.manual);
+    if (context.mounted) {
+      ImmichToast.show(context: context, msg: context.t.app_log_sent, toastType: ToastType.success);
+    }
+  } catch (error, stack) {
+    Logger('AdvancedSettings').warning('Could not send the log', error, stack);
+    if (context.mounted) {
+      ImmichToast.show(context: context, msg: context.t.app_log_send_failed, toastType: ToastType.error);
+    }
+  }
+}
 
 class AdvancedSettings extends HookConsumerWidget {
   const AdvancedSettings({super.key});
@@ -108,6 +139,12 @@ class AdvancedSettings extends HookConsumerWidget {
         minValue: 1,
         noDivisons: 7,
         label: logLevel,
+      ),
+      ListTile(
+        title: Text(context.t.app_log_send_title, style: const TextStyle(fontWeight: FontWeight.w500)),
+        subtitle: Text(context.t.app_log_send_subtitle),
+        leading: const Icon(Icons.outgoing_mail),
+        onTap: () => sendLog(context, ref),
       ),
       SettingsSwitchListTile(
         valueNotifier: preferRemote,

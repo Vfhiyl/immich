@@ -289,6 +289,105 @@
         "x-immich-state": "Stable"
       }
     },
+    "/admin/app-logs": {
+      "get": {
+        "description": "The logs users sent from the mobile app, the newest first, with where each is on the disk.",
+        "operationId": "getAppLogs",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/AppLogDto"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          },
+          {
+            "api_key": []
+          }
+        ],
+        "summary": "Get the logs users sent from the app",
+        "tags": [
+          "Server"
+        ],
+        "x-immich-admin-only": true,
+        "x-immich-history": [
+          {
+            "version": "v3.4.2",
+            "state": "Added"
+          },
+          {
+            "version": "v3.4.2",
+            "state": "Alpha"
+          }
+        ],
+        "x-immich-state": "Alpha"
+      }
+    },
+    "/admin/app-logs/{id}": {
+      "delete": {
+        "description": "Deletes the file of a log users sent from the mobile app.",
+        "operationId": "deleteAppLog",
+        "parameters": [
+          {
+            "name": "id",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-4[0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12})$",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          },
+          {
+            "api_key": []
+          }
+        ],
+        "summary": "Delete a log sent from the app",
+        "tags": [
+          "Server"
+        ],
+        "x-immich-admin-only": true,
+        "x-immich-history": [
+          {
+            "version": "v3.4.2",
+            "state": "Added"
+          },
+          {
+            "version": "v3.4.2",
+            "state": "Alpha"
+          }
+        ],
+        "x-immich-state": "Alpha"
+      }
+    },
     "/admin/auth/unlink-all": {
       "post": {
         "description": "Unlinks all OAuth accounts associated with user accounts in the system.",
@@ -5570,6 +5669,54 @@
           }
         ],
         "x-immich-permission": "apiKey.rotate"
+      }
+    },
+    "/app-logs": {
+      "post": {
+        "description": "The log of the mobile app, for the server's administrators: kept as a file on the server's disk.",
+        "operationId": "createAppLog",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AppLogCreateDto"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          },
+          {
+            "api_key": []
+          }
+        ],
+        "summary": "Send the log of the app",
+        "tags": [
+          "Server"
+        ],
+        "x-immich-history": [
+          {
+            "version": "v3.4.2",
+            "state": "Added"
+          },
+          {
+            "version": "v3.4.2",
+            "state": "Alpha"
+          }
+        ],
+        "x-immich-state": "Alpha"
       }
     },
     "/asset-files": {
@@ -22915,6 +23062,93 @@
           }
         },
         "type": "object"
+      },
+      "AppLogCreateDto": {
+        "properties": {
+          "appVersion": {
+            "maxLength": 50,
+            "type": "string"
+          },
+          "device": {
+            "description": "The model and system of the phone",
+            "maxLength": 200,
+            "type": "string"
+          },
+          "log": {
+            "description": "The log, as the app exports it",
+            "maxLength": 8388608,
+            "type": "string"
+          },
+          "reason": {
+            "$ref": "#/components/schemas/AppLogReason"
+          }
+        },
+        "required": [
+          "log",
+          "reason"
+        ],
+        "type": "object"
+      },
+      "AppLogDto": {
+        "properties": {
+          "appVersion": {
+            "nullable": true,
+            "type": "string"
+          },
+          "createdAt": {
+            "type": "string"
+          },
+          "device": {
+            "nullable": true,
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "path": {
+            "description": "Where the file is on the server's disk",
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "size": {
+            "description": "Bytes of the file",
+            "maximum": 9007199254740991,
+            "minimum": -9007199254740991,
+            "type": "integer"
+          },
+          "userEmail": {
+            "type": "string"
+          },
+          "userId": {
+            "type": "string"
+          },
+          "userName": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "appVersion",
+          "createdAt",
+          "device",
+          "id",
+          "path",
+          "reason",
+          "size",
+          "userEmail",
+          "userId",
+          "userName"
+        ],
+        "type": "object"
+      },
+      "AppLogReason": {
+        "description": "manual: the user sent it; crash: the app sent it by itself after it crashed",
+        "enum": [
+          "manual",
+          "crash"
+        ],
+        "type": "string"
       },
       "AssetBulkDeleteDto": {
         "properties": {
