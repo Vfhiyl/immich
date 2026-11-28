@@ -247,12 +247,22 @@ async def load[O: Options](model: InferenceModel[O]) -> InferenceModel[O]:
     return model
 
 
+# How long requests fail at once for a model that failed to load twice, before it is loaded again
+LOAD_RETRY_AFTER_S = 60
+
+
 async def attempt[O: Options, R](
     model: InferenceModel[O], func: Callable[[], R], corrupt: tuple[type[Exception], ...]
 ) -> R:
     def _attempt() -> R:
         if not model.loaded and model.load_attempts > 1:
-            raise HTTPException(500, f"Failed to load model '{model.model_name}'")
+            # failed twice: requests fail at once for a while, then it is loaded again, as its files may be complete by
+            # then (another download of its repository) or its trouble gone
+            failed_at = model.load_failed_at
+            if failed_at is not None and time.monotonic() - failed_at < LOAD_RETRY_AFTER_S:
+                raise HTTPException(500, f"Failed to load model '{model.model_name}'")
+            log.info(f"Loading model '{model.model_name}' again, which failed {model.load_attempts} times")
+            model.load_attempts = 0
         try:
             return func()
         except FileNotFoundError as e:

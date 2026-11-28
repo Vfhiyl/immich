@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from shutil import rmtree
 from threading import Lock
+from time import monotonic
 from typing import Any, ClassVar, Self
 
 from huggingface_hub import snapshot_download
@@ -30,6 +31,20 @@ from ..sessions.policy import ShapePolicy
 from .constants import get_model_source
 from .fingerprint import fingerprint
 
+# Written in the folder of a repository once all of its files are downloaded: the models of a repository (the detection
+# and recognition of faces, both encoders of CLIP) share it, and one has its own file before the others' are complete
+DOWNLOADED_MARKER = ".immich-downloaded"
+
+# One download of a repository at a time: a model whose repository another one downloads waits for it
+_download_locks: dict[Path, Lock] = {}
+_download_locks_lock = Lock()
+
+
+def _download_lock(cache_dir: Path) -> Lock:
+    with _download_locks_lock:
+        return _download_locks.setdefault(cache_dir.resolve(), Lock())
+
+
 _IGNORED_PATTERNS: dict[ModelFormat, list[str]] = {
     ModelFormat.ONNX: ["*.armnn", "*.rknn"],
     ModelFormat.ARMNN: ["*.rknn"],
@@ -47,6 +62,8 @@ class InferenceModel[O: Options](ABC):
     # the models of the repository whose results go together with this one's (both encoders of CLIP): they share a
     # fingerprint
     paired: ClassVar[tuple[ModelType, ...]] = ()
+    # when loading it failed last (monotonic seconds), None while it did not
+    load_failed_at: float | None = None
 
     def __init__(
         self,
@@ -77,17 +94,31 @@ class InferenceModel[O: Options](ABC):
     def download(self) -> None:
         if self.cached:
             return
-        model_type = self.model_type.replace("-", " ")
-        log.info(f"Downloading {model_type} model '{self.model_name}' to {self.model_dir}. This may take a while.")
-        snapshot_download(
-            f"{settings.model_organization}/{self.model_name}",
-            revision=settings.model_revision,
-            cache_dir=self.cache_dir,
-            local_dir=self.cache_dir,
-            ignore_patterns=_IGNORED_PATTERNS.get(self.model_format, []),
-        )
-        if not self.cached:  # the repository has nothing in this format, which is what sends a model back to ONNX
-            raise FileNotFoundError(f"Model file not found: {self.model_path}")
+        with _download_lock(self.cache_dir):
+            if self.cached:  # downloaded by another model of the repository meanwhile
+                return
+            model_type = self.model_type.replace("-", " ")
+            # files of an earlier download, which may have stopped half way: the download completes them
+            partial = self.model_path.is_file()
+            log.info(f"Downloading {model_type} model '{self.model_name}' to {self.model_dir}. This may take a while.")
+            try:
+                snapshot_download(
+                    f"{settings.model_organization}/{self.model_name}",
+                    revision=settings.model_revision,
+                    cache_dir=self.cache_dir,
+                    local_dir=self.cache_dir,
+                    ignore_patterns=_IGNORED_PATTERNS.get(self.model_format, []),
+                )
+            except Exception as e:
+                if not partial:
+                    raise
+                # offline, with the files of a version that did not mark downloads: load them as they are
+                log.warning(f"Could not check the files of model '{self.model_name}', loading them as they are: {e}")
+                return
+            if self.model_path.is_file():
+                (self.cache_dir / DOWNLOADED_MARKER).write_text(f"{settings.model_revision}\n")
+            if not self.cached:  # the repository has nothing in this format, which is what sends a model back to ONNX
+                raise FileNotFoundError(f"Model file not found: {self.model_path}")
 
     def load(self) -> None:
         with self._load_lock:  # two requests may arrive for a model neither has loaded
@@ -95,11 +126,16 @@ class InferenceModel[O: Options](ABC):
                 return
             self.load_attempts += 1
 
-            self.download()
-            attempt = f"Attempt #{self.load_attempts} to load" if self.load_attempts > 1 else "Loading"
-            log.info(f"{attempt} {self.model_type.replace('-', ' ')} model '{self.model_name}' to memory")
-            self.session = self._load()
-            self._fingerprint = fingerprint(self.cache_dir, self.fingerprint_dirs)
+            try:
+                self.download()
+                attempt = f"Attempt #{self.load_attempts} to load" if self.load_attempts > 1 else "Loading"
+                log.info(f"{attempt} {self.model_type.replace('-', ' ')} model '{self.model_name}' to memory")
+                self.session = self._load()
+                self._fingerprint = fingerprint(self.cache_dir, self.fingerprint_dirs)
+            except Exception:
+                self.load_failed_at = monotonic()
+                raise
+            self.load_failed_at = None
             self.loaded = True
 
     def unload(self) -> None:
@@ -202,7 +238,8 @@ class InferenceModel[O: Options](ABC):
 
     @property
     def cached(self) -> bool:
-        return self.model_path.is_file()
+        """Whether the files of the model are all there: its own, and the download of its repository completed."""
+        return self.model_path.is_file() and (self.cache_dir / DOWNLOADED_MARKER).is_file()
 
     @property
     def model_format(self) -> ModelFormat:

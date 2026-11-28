@@ -30,6 +30,7 @@ import immich_ml.sessions.prepare as prepare_module
 from immich_ml import allocator
 from immich_ml.config import MaxBatchSize, PreloadModelData, Settings, settings
 from immich_ml.main import (
+    LOAD_RETRY_AFTER_S,
     MODEL_FILE_ERRORS,
     PIPELINE_REQUEST,
     app,
@@ -241,6 +242,81 @@ class TestBase:
             local_dir=encoder.cache_dir,
             ignore_patterns=["*.armnn", "*.rknn"],
         )
+
+    def test_download_marks_the_repository_downloaded(self, mocker: MockerFixture, tmp_path: Path) -> None:
+        detector = FaceDetector("buffalo_l", cache_dir=tmp_path)
+        recognizer = FaceRecognizer("buffalo_l", cache_dir=tmp_path)
+
+        def download(*args: Any, **kwargs: Any) -> None:
+            for model in (detector, recognizer):
+                model.model_dir.mkdir(parents=True, exist_ok=True)
+                model.model_path.write_bytes(b"onnx")
+
+        snapshot_download = mocker.patch("immich_ml.models.base.snapshot_download", side_effect=download)
+
+        detector.download()
+        recognizer.download()
+
+        # the repository is downloaded once, for both
+        snapshot_download.assert_called_once()
+        assert detector.cached and recognizer.cached
+
+    def test_completes_a_download_that_stopped_half_way(self, mocker: MockerFixture, tmp_path: Path) -> None:
+        # its own file is there, but not the others of the repository (e.g. the weights next to a graph): not cached
+        recognizer = FaceRecognizer("buffalo_l", cache_dir=tmp_path)
+        recognizer.model_dir.mkdir(parents=True)
+        recognizer.model_path.write_bytes(b"onnx")
+        assert not recognizer.cached
+        snapshot_download = mocker.patch("immich_ml.models.base.snapshot_download")
+
+        recognizer.download()
+
+        snapshot_download.assert_called_once()
+        assert recognizer.cached
+
+    def test_loads_the_files_as_they_are_when_it_cannot_check_them(
+        self, mocker: MockerFixture, tmp_path: Path, warning: mock.Mock
+    ) -> None:
+        # offline, with the files of a version that did not mark downloads
+        recognizer = FaceRecognizer("buffalo_l", cache_dir=tmp_path)
+        recognizer.model_dir.mkdir(parents=True)
+        recognizer.model_path.write_bytes(b"onnx")
+        mocker.patch("immich_ml.models.base.snapshot_download", side_effect=OSError("offline"))
+
+        recognizer.download()
+
+        warning.assert_called_once()
+
+    def test_a_model_waits_for_the_download_of_its_repository(self, mocker: MockerFixture, tmp_path: Path) -> None:
+        detector = FaceDetector("buffalo_l", cache_dir=tmp_path)
+        recognizer = FaceRecognizer("buffalo_l", cache_dir=tmp_path)
+        started = threading.Event()
+        release = threading.Event()
+
+        def download(*args: Any, **kwargs: Any) -> None:
+            # the file of the recognizer arrives first, its weights last
+            recognizer.model_dir.mkdir(parents=True, exist_ok=True)
+            recognizer.model_path.write_bytes(b"onnx")
+            started.set()
+            release.wait(5)
+            detector.model_dir.mkdir(parents=True, exist_ok=True)
+            detector.model_path.write_bytes(b"onnx")
+
+        snapshot_download = mocker.patch("immich_ml.models.base.snapshot_download", side_effect=download)
+        first = threading.Thread(target=detector.download)
+        first.start()
+        started.wait(5)
+        second = threading.Thread(target=recognizer.download)
+        second.start()
+        second.join(0.2)
+
+        # the recognizer does not take its file for the whole download
+        assert second.is_alive()
+        release.set()
+        first.join(5)
+        second.join(5)
+        snapshot_download.assert_called_once()
+        assert recognizer.cached
 
     def test_download_downloads_armnn_if_preferred_format(self, snapshot_download: mock.Mock) -> None:
         encoder = OpenClipTextualEncoder("ViT-B-32__openai", model_format=ModelFormat.ARMNN)
@@ -2381,12 +2457,27 @@ class TestLoad:
         mock_model.model_task = ModelTask.SEARCH
         mock_model.loaded = False
         mock_model.load_attempts = 2
+        mock_model.load_failed_at = time.monotonic()
 
         with pytest.raises(HTTPException):
             await load(mock_model)
 
         mock_model.clear_cache.assert_not_called()
         mock_model.load.assert_not_called()
+
+    async def test_loads_again_a_while_after_it_failed_twice(self) -> None:
+        # e.g. its files were still downloading: they may be complete by now
+        mock_model = mock.Mock(spec=InferenceModel)
+        mock_model.model_name = "test_model_name"
+        mock_model.loaded = False
+        mock_model.load_attempts = 2
+        mock_model.load_failed_at = time.monotonic() - LOAD_RETRY_AFTER_S
+
+        res: InferenceModel[Any] = await load(mock_model)
+
+        assert res is mock_model
+        mock_model.load.assert_called_once()
+        assert mock_model.load_attempts == 0
 
     async def test_falls_back_to_onnx_if_other_format_does_not_exist(self, warning: mock.Mock) -> None:
         mock_model = mock.Mock(spec=InferenceModel)
