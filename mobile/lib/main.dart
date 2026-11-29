@@ -209,6 +209,11 @@ class ImmichAppState extends ConsumerState<ImmichApp> with WidgetsBindingObserve
       return DeepLink.path(deepLink.path);
     }
 
+    // which link (not its query: a code to sign in), and where it leads
+    Logger('DeepLink').info(
+      'Opened ${deepLink.uri.scheme}://${deepLink.uri.host}${deepLink.uri.path} '
+      '(${isColdStart ? 'cold start' : 'on $currentRouteName'}): ${route?.routeName ?? 'nowhere'}',
+    );
     if (route == null) {
       return isColdStart ? DeepLink.defaultPath : DeepLink.none;
     }

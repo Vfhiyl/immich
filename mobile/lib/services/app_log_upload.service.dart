@@ -1,9 +1,9 @@
 import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
-import 'dart:typed_data';
 
 import 'package:device_info_plus/device_info_plus.dart';
+import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' show MultipartFile;
 import 'package:immich_mobile/services/api.service.dart';
 import 'package:immich_mobile/services/immich_logger.service.dart';
@@ -19,37 +19,58 @@ class AppLogUploadService {
 
   static final _log = Logger('AppLogUpload');
 
-  /// Set at start when an earlier run crashed, so that the log goes to the server once signed in
-  static bool crashPending = false;
+  /// At start: whether an earlier run crashed (CrashReportService), so that the log goes to the server once signed in.
+  /// A future, as reading it is not done when the session may already have resumed.
+  static Future<bool> crashPending = Future.value(false);
 
   final ApiService _api;
 
   const AppLogUploadService(this._api);
 
   Future<void> send(AppLogReason reason) async {
-    final text = await ImmichLogger.export();
-    final log = await Isolate.run(() => compress(text, maxBytes));
     final package = await PackageInfo.fromPlatform();
-    await _api.serverInfoApi.createAppLog(
+    await upload(reason, await ImmichLogger.export(), device: await _device(), appVersion: package.version);
+  }
+
+  /// [text] compressed and sent, again once if the connection failed
+  @visibleForTesting
+  Future<void> upload(AppLogReason reason, String text, {required String device, required String appVersion}) async {
+    final log = await _compressAside(text);
+    Future<void> post() => _api.serverInfoApi.createAppLog(
       MultipartFile.fromBytes('log', log, filename: 'immich.log.gz'),
       reason,
-      device: await _device(),
-      appVersion: package.version,
+      device: device,
+      appVersion: appVersion,
     );
+    try {
+      await post();
+    } on ApiException catch (error) {
+      // a connection the server closed while it was idle: the client cannot send a body it streamed again itself
+      if (error.innerException == null) {
+        rethrow;
+      }
+      _log.info('Sending the log again, as the connection failed', error);
+      await post();
+    }
   }
 
   /// After the session resumed: sends the log once if an earlier run crashed
   Future<void> sendAfterCrash() async {
-    if (!crashPending) {
+    final crashed = await crashPending;
+    crashPending = Future.value(false);
+    if (!crashed) {
       return;
     }
-    crashPending = false;
     try {
       await send(AppLogReason.crash);
     } catch (error, stack) {
       _log.warning('Could not send the log after a crash', error, stack);
     }
   }
+
+  /// [compress] in another isolate. Static, so that the closure it sends holds the text alone: a closure takes the
+  /// context of the function it is in, with all that its other closures capture (as `this` and its native client)
+  static Future<Uint8List> _compressAside(String text) => Isolate.run(() => compress(text, maxBytes));
 
   /// [log] compressed with gzip, within [maxBytes]: the whole of it as a rule (a log compresses to about a tenth),
   /// else its newest part

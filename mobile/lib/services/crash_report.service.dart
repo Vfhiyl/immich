@@ -14,22 +14,28 @@ class CrashReportService {
 
   const CrashReportService._();
 
-  static Future<void> recordEarlierCrashes([CrashReportApi? api]) async {
-    if (!Platform.isAndroid) {
-      return;
+  /// Logs the earlier crashes; whether there were any is `AppLogUploadService.crashPending` at once, for the log to
+  /// go to the server once the session resumes, which may be before they are read
+  static Future<void> recordEarlierCrashes([CrashReportApi? api, @visibleForTesting bool? android]) {
+    final recorded = _recordEarlierCrashes(api, android ?? Platform.isAndroid);
+    AppLogUploadService.crashPending = recorded;
+    return recorded;
+  }
+
+  static Future<bool> _recordEarlierCrashes(CrashReportApi? api, bool android) async {
+    if (!android) {
+      return false;
     }
     try {
       final reports = await (api ?? CrashReportApi()).takeCrashReports();
-      // the log goes to the server once the session resumes (see AppLogUploadService)
-      if (reports.isNotEmpty) {
-        AppLogUploadService.crashPending = true;
-      }
       for (final report in reports) {
         final at = DateTime.fromMillisecondsSinceEpoch(report.timestamp).toLocal();
         _log.severe('${report.title} (earlier run, at ${at.toIso8601String()})', report.details);
       }
+      return reports.isNotEmpty;
     } catch (error, stack) {
       _log.warning('Could not read how earlier runs ended', error, stack);
+      return false;
     }
   }
 

@@ -318,6 +318,8 @@ class SplashScreenPageState extends ConsumerState<SplashScreenPage> {
       final lifeCycle = ref.read(appStateProvider.notifier);
       final viewIntentHandler = ref.read(viewIntentHandlerProvider);
       final authNotifier = ref.read(authProvider.notifier);
+      // read now: the page is gone by the time the session resumes, and its ref with it
+      final appLogUpload = AppLogUploadService(ref.read(apiServiceProvider));
 
       unawaited(
         authNotifier
@@ -343,7 +345,7 @@ class SplashScreenPageState extends ConsumerState<SplashScreenPage> {
                   wsProvider.connect();
                   unawaited(infoProvider.getServerInfo());
                   // the log, once, if an earlier run crashed
-                  unawaited(AppLogUploadService(ref.read(apiServiceProvider)).sendAfterCrash());
+                  unawaited(appLogUpload.sendAfterCrash());
 
                   bool syncSuccess = false;
                   await Future.wait([
