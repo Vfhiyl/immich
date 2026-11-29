@@ -13,7 +13,7 @@ export interface ResourceSample {
   /** The boot of its machine: the server's own when they share it */
   bootId?: string | null;
   /** The requests its workers were running as they died in the last minutes, and whether memory ran out */
-  deaths?: Array<{ at: number; requests: string[]; outOfMemory: boolean }>;
+  deaths?: Array<{ at: number; requests: string[]; outOfMemory: boolean; loading?: string | null }>;
 }
 
 export enum BackoffLevel {

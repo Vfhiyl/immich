@@ -3097,11 +3097,11 @@ with deaths.running("job-1"), deaths.running("job-2"), deaths.running("../not-an
     time.sleep(60)
 """
 
-    def kill_worker(self, tmp_path: Path, monkeypatch: MonkeyPatch, oom_kills: int) -> int:
+    def kill_worker(self, tmp_path: Path, monkeypatch: MonkeyPatch, oom_kills: int, script: str = WORKER) -> int:
         import subprocess
 
         monkeypatch.setattr(deaths, "ROOT", tmp_path)
-        worker = subprocess.Popen([sys.executable, "-c", self.WORKER, str(tmp_path)], stdout=subprocess.PIPE, text=True)
+        worker = subprocess.Popen([sys.executable, "-c", script, str(tmp_path)], stdout=subprocess.PIPE, text=True)
         assert worker.stdout is not None and worker.stdout.readline().strip() == "running"
         worker.kill()  # SIGKILL, as the kernel kills
         worker.wait()
@@ -3116,10 +3116,23 @@ with deaths.running("job-1"), deaths.running("job-2"), deaths.running("../not-an
         assert death is not None
         assert death["requests"] == ["job-1", "job-2"]  # not what is not a plain id
         assert death["outOfMemory"] is True
+        assert death["loading"] is None
         assert not (tmp_path / f"immich-ml-{os.getpid()}" / str(pid)).exists()
         # a worker of this master tells it
         monkeypatch.setattr("immich_ml.deaths.os.getppid", os.getpid)
         assert deaths.recent_deaths() == [death]
+
+    def test_tells_the_model_a_worker_killed_for_memory_was_loading(
+        self, tmp_path: Path, monkeypatch: MonkeyPatch
+    ) -> None:
+        script = self.WORKER.replace('deaths.running("../not-an-id")', 'deaths.loading("ViT-B-16-SigLIP2__webli")')
+        pid = self.kill_worker(tmp_path, monkeypatch, oom_kills=6, script=script)
+
+        death = deaths.worker_exited(pid)
+
+        assert death is not None
+        assert death["loading"] == "ViT-B-16-SigLIP2__webli"
+        assert death["outOfMemory"] is True
 
     def test_tells_a_worker_that_died_otherwise(self, tmp_path: Path, monkeypatch: MonkeyPatch) -> None:
         pid = self.kill_worker(tmp_path, monkeypatch, oom_kills=5)
@@ -3208,6 +3221,23 @@ with deaths.running("job-1"), deaths.running("job-2"), deaths.running("../not-an
 
         assert response.status_code == 500
         assert response.json()["detail"]["outOfMemory"] is True
+
+    def test_tells_memory_that_ran_out_loading_a_model(self, mocker: MockerFixture) -> None:
+        mocker.patch(
+            "immich_ml.main.load", side_effect=OutOfMemory("Preparing model.onnx was killed, as memory ran out")
+        )
+        mocker.patch("immich_ml.main.model_cache.make_room")
+        response = TestClient(app).post(
+            "/predict",
+            data={"entries": json.dumps({"clip": {"textual": {"modelName": "ViT-B-32__openai"}}}), "text": "a dog"},
+        )
+
+        assert response.status_code == 500
+        assert response.json()["detail"] == {
+            "message": "Preparing model.onnx was killed, as memory ran out",
+            "outOfMemory": True,
+            "loading": "ViT-B-32__openai",
+        }
 
     def test_tells_a_preparation_killed_for_memory(self, tmp_path: Path, mocker: MockerFixture) -> None:
         mocker.patch("immich_ml.sessions.ort.subprocess.run", return_value=SimpleNamespace(returncode=-signal.SIGKILL))

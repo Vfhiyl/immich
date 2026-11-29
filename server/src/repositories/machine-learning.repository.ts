@@ -7,6 +7,7 @@ import { MachineLearningConfig } from 'src/dtos/config.dto.js';
 import { LoggingRepository } from 'src/repositories/logging.repository.js';
 import {
   JobRetryLater,
+  MachineLearningModelOutOfMemoryError,
   MachineLearningOutOfMemoryError,
   MachineLearningUnavailableError,
   getJobRetryData,
@@ -149,7 +150,9 @@ const getWork = async (path: string, config: MachineLearningRequest): Promise<Wo
 /** The detail of a failed answer of the service, as FastAPI sends it ({ detail }), when it is an object */
 const readErrorDetail = async (response: Response) => {
   try {
-    const { detail } = (await response.json()) as { detail?: string | { message?: string; outOfMemory?: boolean } };
+    const { detail } = (await response.json()) as {
+      detail?: string | { message?: string; outOfMemory?: boolean; loading?: string };
+    };
     return typeof detail === 'object' ? detail : undefined;
   } catch {
     return;
@@ -290,6 +293,11 @@ export class MachineLearningRepository {
         }
 
         const detail = await readErrorDetail(response);
+        if (detail?.outOfMemory && detail.loading) {
+          throw new MachineLearningModelOutOfMemoryError(
+            `The machine learning service ran out of memory loading the model ${detail.loading}: ${detail.message}`,
+          );
+        }
         if (detail?.outOfMemory) {
           this.ranOutOfMemory(`The machine learning service ran out of memory: ${detail.message}`);
         }
@@ -297,10 +305,19 @@ export class MachineLearningRepository {
           `Machine learning request to "${url}" failed with status ${response.status}: ${response.statusText}`,
         );
       } catch (error: Error | unknown) {
-        if (error instanceof MachineLearningOutOfMemoryError || error instanceof JobRetryLater) {
+        if (
+          error instanceof MachineLearningOutOfMemoryError ||
+          error instanceof MachineLearningModelOutOfMemoryError ||
+          error instanceof JobRetryLater
+        ) {
           throw error;
         }
         const death = 'imagePath' in payload ? await this.findDeath(url, requestId) : undefined;
+        if (death?.outOfMemory && death.loading) {
+          throw new MachineLearningModelOutOfMemoryError(
+            `The machine learning service was killed as memory ran out, loading the model ${death.loading}`,
+          );
+        }
         if (death?.outOfMemory) {
           this.ranOutOfMemory(
             `The machine learning service was killed as memory ran out, running this photo${death.requests.length > 1 ? ` with ${death.requests.length - 1} other(s)` : ''}`,

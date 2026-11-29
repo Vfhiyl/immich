@@ -28,6 +28,7 @@ ROOT = Path(tempfile.gettempdir())
 # deaths are told for this long
 KEPT_S = 600
 _OOM_KILLS = ".oom-kills"
+_LOADING = ".loading-"
 _DEATHS = "deaths.jsonl"
 _REQUEST_ID = re.compile(r"^[\w-]{1,100}$")
 
@@ -36,6 +37,8 @@ class Death(TypedDict):
     at: float  # seconds since the epoch
     requests: list[str]
     outOfMemory: bool
+    # the model it was loading, if it was: memory ran out for the model, not for the photo
+    loading: str | None
 
 
 def _folder(master: int) -> Path:
@@ -68,12 +71,28 @@ def running(request_id: str | None) -> Iterator[None]:
             path.unlink(missing_ok=True)
 
 
+@contextmanager
+def loading(model_name: str) -> Iterator[None]:
+    """In a worker, while it loads the model `model_name` (see Death.loading)"""
+    path = _folder(os.getppid()) / str(os.getpid()) / f"{_LOADING}{model_name}"
+    try:
+        path.touch()
+    except OSError:
+        pass
+    try:
+        yield
+    finally:
+        path.unlink(missing_ok=True)
+
+
 def worker_exited(pid: int) -> Death | None:
     """In the master, once the worker `pid` exited: what it was running, kept as a death when it was running any"""
     master = _folder(os.getpid())
     folder = master / str(pid)
     try:
-        requests = sorted(path.name for path in folder.iterdir() if not path.name.startswith("."))
+        names = [path.name for path in folder.iterdir()]
+        requests = sorted(name for name in names if not name.startswith("."))
+        models = sorted(name.removeprefix(_LOADING) for name in names if name.startswith(_LOADING))
         before = (folder / _OOM_KILLS).read_text().strip()
     except OSError:
         return None
@@ -86,6 +105,7 @@ def worker_exited(pid: int) -> Death | None:
         "at": time.time(),
         "requests": requests,
         "outOfMemory": bool(before) and now is not None and now > int(before),
+        "loading": models[0] if models else None,
     }
     # the deaths no longer told go as one more is kept
     kept = [*_read_deaths(master), death]

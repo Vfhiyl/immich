@@ -59,6 +59,18 @@ export class MachineLearningOutOfMemoryError extends Error {
   }
 }
 
+/**
+The machine learning service ran out of memory loading a model (its worker killed for memory as it loaded it, or the
+memory it asked for not there): not the photo's failure, the machine's; the job runs again later, as when the service
+is away (see isEnvironmentFailure), and in the end fails as out of memory (see isKilledProgram)
+*/
+export class MachineLearningModelOutOfMemoryError extends MachineLearningUnavailableError {
+  constructor(message: string) {
+    super(message);
+    this.name = 'MachineLearningModelOutOfMemoryError';
+  }
+}
+
 /** Errors of the system and the network that are not those of a file (errno(3), getaddrinfo(3)) */
 const ENVIRONMENT_CODES = new Set([
   'ENOSPC',

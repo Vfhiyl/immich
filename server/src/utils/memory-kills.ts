@@ -46,7 +46,10 @@ kernel does when memory runs out; or the machine learning service ran out of mem
 stops as stuck fails with "made no progress")
 */
 export const isKilledProgram = (error: unknown) => {
-  if (error instanceof Error && error.name === 'MachineLearningOutOfMemoryError') {
+  if (
+    error instanceof Error &&
+    (error.name === 'MachineLearningOutOfMemoryError' || error.name === 'MachineLearningModelOutOfMemoryError')
+  ) {
     return true;
   }
   const message = error instanceof Error ? error.message : String(error);

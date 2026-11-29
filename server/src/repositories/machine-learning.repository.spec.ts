@@ -4,7 +4,13 @@ import { join } from 'node:path';
 import { defaults } from 'src/dtos/config.dto.js';
 import { LoggingRepository } from 'src/repositories/logging.repository.js';
 import { MachineLearningRepository, ModelTask } from 'src/repositories/machine-learning.repository.js';
-import { JobRetryLater, MachineLearningOutOfMemoryError, withJobRetryData } from 'src/utils/job-retry.js';
+import {
+  JobRetryLater,
+  MachineLearningModelOutOfMemoryError,
+  MachineLearningOutOfMemoryError,
+  isEnvironmentFailure,
+  withJobRetryData,
+} from 'src/utils/job-retry.js';
 import { localAdmission } from 'src/utils/memory-admission.js';
 import * as serverResources from 'src/utils/server-resources.js';
 
@@ -140,6 +146,36 @@ describe(MachineLearningRepository.name, () => {
       await expect(sut.encodeImage(image, defaults.machineLearning.clip)).rejects.toThrow(
         'The machine learning service ran out of memory: Failed to allocate memory for 3 GB',
       );
+    });
+
+    it('should take memory that ran out loading a model for the machine, not the photo', async () => {
+      let sent: string | undefined;
+      service(
+        (init) => {
+          sent = requestIdOf(init);
+          return Promise.reject(new TypeError('fetch failed'));
+        },
+        () =>
+          resources({
+            deaths: sent ? [{ at: 1, requests: [sent], outOfMemory: true, loading: 'ViT-B-16-SigLIP2__webli' }] : [],
+          }),
+      );
+      const killed = sut.encodeImage(image, defaults.machineLearning.clip);
+      await expect(killed).rejects.toBeInstanceOf(MachineLearningModelOutOfMemoryError);
+      await expect(killed).rejects.toThrow('loading the model ViT-B-16-SigLIP2__webli');
+
+      service(() =>
+        Promise.resolve(
+          Response.json(
+            { detail: { message: 'Preparing was killed', outOfMemory: true, loading: 'ViT-B-16-SigLIP2__webli' } },
+            { status: 500 },
+          ),
+        ),
+      );
+      const refused = sut.encodeImage(image, defaults.machineLearning.clip);
+      await expect(refused).rejects.toBeInstanceOf(MachineLearningModelOutOfMemoryError);
+      // the job runs again later, not on the photo
+      expect(isEnvironmentFailure(await refused.catch((error: Error) => error))).toBe(true);
     });
 
     it('should take a worker that died otherwise for the service being away', async () => {

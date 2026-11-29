@@ -22,7 +22,7 @@ from immich_ml.models.base import InferenceModel
 from immich_ml.models.transforms import decode_pil
 from immich_ml.sessions.ort import flush_denormals
 
-from .config import PreloadModelData, log, settings
+from .config import PreloadModelData, clean_name, log, settings
 from .models.base import InferenceEntry
 from .models.cache import ModelCache
 from .pipeline import Clip, FacialRecognition, Ocr, PipelineRequest, Slot
@@ -231,7 +231,16 @@ async def run_inference(payload: Image | str, entries: list[InferenceEntry[Any]]
         inputs = [payload, *[await runs[dep] for dep in model.depends]]
         # with little memory, the models unused at the moment make room for it (not those of this request)
         model_cache.make_room(entry)
-        model = await load(model)
+        name = clean_name(entry.name)
+        with deaths.loading(name):
+            try:
+                model = await load(model)
+            except Exception as error:
+                # memory ran out for the model, not for the photo
+                if is_out_of_memory(error):
+                    log.error(f"Out of memory loading model '{name}': {error}")
+                    raise HTTPException(500, {"message": str(error), "outOfMemory": True, "loading": name}) from error
+                raise
         output = await attempt(model, partial(model.predict, *inputs, options=entry.options), MODEL_FILE_ERRORS)
         used[entry.model.identity] = model.describe(entry.name)  # after the run, which may fall back to ONNX
         return output
