@@ -95,6 +95,12 @@ class TestBase:
 
         assert Settings().worker_timeout == 1200
 
+    def test_gives_the_memory_of_runs_back_by_default(self, monkeypatch: MonkeyPatch) -> None:
+        # the arena keeps the largest a run took, which the server cannot plan around (misc/measure/models.py)
+        monkeypatch.delenv("MACHINE_LEARNING_MODEL_ARENA", raising=False)
+
+        assert Settings().model_arena is False
+
     def test_sets_default_cache_dir(self) -> None:
         encoder = OpenClipTextualEncoder("ViT-B-32__openai")
 

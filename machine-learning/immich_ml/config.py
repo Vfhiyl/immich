@@ -68,7 +68,10 @@ class Settings(BaseSettings):
     request_threads: int = os.cpu_count() or 4
     model_inter_op_threads: int = 0
     model_intra_op_threads: int = 0
-    model_arena: bool = True
+    # off: ONNX Runtime's arena on the CPU keeps what a run took at its largest and never gives it back (OCR of a long
+    # screenshot: 1.2 GB after three, 3.2 GB after four at once), while without it the memory goes back to the system
+    # as runs end, as fast (misc/measure/models.py)
+    model_arena: bool = False
     ann: bool = True
     ann_fp16_turbo: bool = False
     ann_tuning_level: int = 2
