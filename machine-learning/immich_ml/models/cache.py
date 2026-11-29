@@ -15,7 +15,7 @@ from immich_ml.schemas import Options
 Key = tuple[type[InferenceModel[Any]], str, Hashable]
 
 MiB = 1024 * 1024
-# What a model takes is not known before it is loaded: its files twice (its weights mapped, and the arena of the
+# What a model takes is not known before it is loaded: its own files twice (its weights mapped, and the arena of the
 # runtime), at least this much. Measured with the default models: CLIP 350 MB of files and 16 MB more, faces 170 MB
 # and 127 MB, text recognition 50 MB and 260 MB
 MIN_MODEL_BYTES = 300 * MiB
@@ -25,9 +25,15 @@ MAX_RESERVE_BYTES = 256 * MiB
 EVICTION_WINDOW_S = 60
 
 
-def _files_bytes(path: Path) -> int:
+def _model_bytes(model: InferenceModel[Any]) -> int:
+    """
+    The files of the model itself: its graph and what lies beside it (external weights), not the rest of its
+    repository (the other encoder of CLIP, the other models of a face pack) nor the graphs prepared from it (in folders
+    below its own), which are copies of it
+    """
     try:
-        return sum(file.stat().st_size for file in path.rglob("*") if file.is_file())
+        folder: Path = model.model_path.parent
+        return sum(file.stat().st_size for file in folder.iterdir() if file.is_file())
     except OSError:
         return 0
 
@@ -83,7 +89,7 @@ class ModelCache:
         model = self._models.get(key)
         if model is None or model.loaded:
             return
-        needed = max(2 * _files_bytes(model.cache_dir), MIN_MODEL_BYTES)
+        needed = max(2 * _model_bytes(model), MIN_MODEL_BYTES)
         while (memory := self._read_memory()) is not None:
             reserve = min(memory["limit"] // 10, MAX_RESERVE_BYTES)
             if memory["limit"] - memory["used"] >= needed + reserve:

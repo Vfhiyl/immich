@@ -5673,17 +5673,18 @@
     },
     "/app-logs": {
       "post": {
-        "description": "The log of the mobile app, for the server's administrators: kept as a file on the server's disk.",
+        "description": "The log of the mobile app, compressed with gzip, for the server's administrators: kept as a file on the server's disk, as it was sent.",
         "operationId": "createAppLog",
         "parameters": [],
         "requestBody": {
           "content": {
-            "application/json": {
+            "multipart/form-data": {
               "schema": {
                 "$ref": "#/components/schemas/AppLogCreateDto"
               }
             }
           },
+          "description": "The log and where it comes from",
           "required": true
         },
         "responses": {
@@ -15784,7 +15785,7 @@
     },
     "/server/apk-links": {
       "get": {
-        "description": "Retrieve links to the APKs for the current server version.",
+        "description": "Retrieve where to download the app for the current server version: the page of the releases of this build's app.",
         "operationId": "getApkLinks",
         "parameters": [],
         "responses": {
@@ -23075,8 +23076,8 @@
             "type": "string"
           },
           "log": {
-            "description": "The log, as the app exports it",
-            "maxLength": 8388608,
+            "description": "The log as the app exports it, compressed with gzip",
+            "format": "binary",
             "type": "string"
           },
           "reason": {
@@ -23113,7 +23114,7 @@
             "type": "string"
           },
           "size": {
-            "description": "Bytes of the file",
+            "description": "Bytes of the file (compressed)",
             "maximum": 9007199254740991,
             "minimum": -9007199254740991,
             "type": "integer"

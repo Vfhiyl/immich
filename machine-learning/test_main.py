@@ -2331,6 +2331,42 @@ class TestCache:
         assert model_cache._models[ModelCache.key(busy)].loaded
         assert model_cache.recent_evictions() == 2
 
+    async def test_counts_only_the_files_of_the_model_to_load(self, tmp_path: Path, mocker: MockerFixture) -> None:
+        # CLIP: the encoder to load, the other one (larger, as SigLIP2's), and a graph prepared from it; sparse files
+        for name, size in {
+            "visual/model.onnx": 200 * MiB,
+            "textual/model.onnx": 1 * GiB,
+            "visual/CPUExecutionProvider/graph/x/model.data": 200 * MiB,
+        }.items():
+            (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+            with (tmp_path / name).open("wb") as file:
+                file.truncate(size)
+        memory: Memory = {"used": 300 * MiB, "limit": 1024 * MiB, "source": "cgroup2"}
+        model_cache = ModelCache(read_memory=lambda: memory)
+        idle = loaded_entry(model_cache, "idle")
+        mocker.patch.object(
+            OpenClipVisualEncoder,
+            "create",
+            side_effect=lambda name, _: OpenClipVisualEncoder(name, cache_dir=tmp_path, model_format=ModelFormat.ONNX),
+        )
+        to_load = InferenceEntry(OpenClipVisualEncoder, "ViT-B-16-SigLIP2__webli", VisualOptions())
+        model_cache.get(to_load)
+        idle_model = cast(mock.MagicMock, model_cache._models[ModelCache.key(idle)])
+        idle_model.unload.side_effect = partial(unload, idle_model, memory)
+
+        # 400 MiB and a reserve of 102 fit in 724 (the whole folder, twice, would not)
+        model_cache.make_room(to_load)
+
+        assert model_cache._models[ModelCache.key(idle)].loaded
+        assert model_cache.recent_evictions() == 0
+
+        # less memory: the model idle is unloaded
+        memory["used"] = 700 * MiB
+        model_cache.make_room(to_load)
+
+        assert not idle_model.loaded
+        assert model_cache.recent_evictions() == 1
+
     async def test_does_nothing_without_telling_its_memory(self) -> None:
         model_cache = ModelCache(read_memory=lambda: None)
         idle, to_load = loaded_entry(model_cache, "idle"), loaded_entry(model_cache, "to_load")
@@ -2899,6 +2935,41 @@ class TestFingerprint:
         model.load()
 
         assert model.fingerprint != before
+
+
+class TestLoadAttempts:
+    def test_counts_only_the_attempts_that_failed_in_a_row(self, tmp_path: Path, mocker: MockerFixture) -> None:
+        # (unloaded for memory and loaded again, over and over, it never fails: requests must not be refused)
+        (tmp_path / "visual").mkdir()
+        (tmp_path / "visual" / "model.onnx").write_bytes(b"visual")
+        load = mocker.patch.object(OpenClipVisualEncoder, "_load", return_value=mock.Mock())
+        mocker.patch.object(OpenClipVisualEncoder, "download")
+        model = OpenClipVisualEncoder("ViT-B-32__openai", cache_dir=tmp_path, model_format=ModelFormat.ONNX)
+
+        for _ in range(3):
+            model.load()
+            assert model.load_attempts == 0
+            model.unload()
+
+        load.side_effect = [RuntimeError("out of memory"), mock.Mock()]
+        with pytest.raises(RuntimeError):
+            model.load()
+        assert model.load_attempts == 1
+        model.load()
+        assert model.load_attempts == 0
+        assert model.load_failed_at is None
+
+    @pytest.mark.asyncio
+    async def test_serves_a_model_loaded_again_and_again(self, tmp_path: Path, mocker: MockerFixture) -> None:
+        (tmp_path / "visual").mkdir()
+        (tmp_path / "visual" / "model.onnx").write_bytes(b"visual")
+        mocker.patch.object(OpenClipVisualEncoder, "_load", return_value=mock.Mock())
+        mocker.patch.object(OpenClipVisualEncoder, "download")
+        model = OpenClipVisualEncoder("ViT-B-32__openai", cache_dir=tmp_path, model_format=ModelFormat.ONNX)
+
+        for _ in range(3):
+            assert await load(model) is model
+            model.unload()
 
 
 class TestResources:

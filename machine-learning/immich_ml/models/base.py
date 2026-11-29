@@ -136,6 +136,9 @@ class InferenceModel[O: Options](ABC):
                 self.load_failed_at = monotonic()
                 raise
             self.load_failed_at = None
+            # the attempts that failed in a row: a model loaded again after it was unloaded (for memory, or its ttl)
+            # did not fail
+            self.load_attempts = 0
             self.loaded = True
 
     def unload(self) -> None:

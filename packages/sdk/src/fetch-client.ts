@@ -62,7 +62,7 @@ export type AppLogDto = {
     /** Where the file is on the server's disk */
     path: string;
     reason: string;
-    /** Bytes of the file */
+    /** Bytes of the file (compressed) */
     size: number;
     userEmail: string;
     userId: string;
@@ -1684,8 +1684,8 @@ export type AppLogCreateDto = {
     appVersion?: string;
     /** The model and system of the phone */
     device?: string;
-    /** The log, as the app exports it */
-    log: string;
+    /** The log as the app exports it, compressed with gzip */
+    log: Blob;
     reason: AppLogReason;
 };
 export type AssetFileResponseDto = {
@@ -5942,7 +5942,7 @@ export function rotateApiKey({ id }: {
 export function createAppLog({ appLogCreateDto }: {
     appLogCreateDto: AppLogCreateDto;
 }, opts?: Oazapfts.RequestOpts) {
-    return oazapfts.ok(oazapfts.fetchText("/app-logs", oazapfts.json({
+    return oazapfts.ok(oazapfts.fetchText("/app-logs", oazapfts.multipart({
         ...opts,
         method: "POST",
         body: appLogCreateDto
