@@ -107,6 +107,13 @@ def providers(request: pytest.FixtureRequest) -> Iterator[mock.Mock]:
         yield providers
 
 
+@pytest.fixture(autouse=True, scope="session")
+def deaths_folder(tmp_path_factory: pytest.TempPathFactory) -> Iterator[None]:
+    # what the service keeps of the requests it runs (deaths.py), not in the machine's temporary folder
+    with mock.patch("immich_ml.deaths.ROOT", tmp_path_factory.mktemp("deaths")):
+        yield
+
+
 @pytest.fixture(autouse=True)
 def gpus() -> Iterator[None]:
     with (

@@ -58,7 +58,10 @@ class InferenceModel[O: Options](ABC):
     sources: ClassVar[tuple[ModelSource, ...]]
     # the shapes this model feeds, which pick the artifact and tell the engine what it may pin
     shape_policy: ShapePolicy = ShapePolicy()
-    threads: ClassVar[int] = 2  # how many threads one run takes for CPU inference
+    # how many threads one run takes for CPU inference: one, as runs at once do more than threads within a run (on 4
+    # cores, 4 runs of one thread did 30-85% more than one of 4, misc/measure/models.py): the server runs as many at
+    # once as the cores and the memory allow
+    threads: ClassVar[int] = 1
     # the models of the repository whose results go together with this one's (both encoders of CLIP): they share a
     # fingerprint
     paired: ClassVar[tuple[ModelType, ...]] = ()

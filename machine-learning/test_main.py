@@ -4,6 +4,7 @@ import json
 import os
 import pickle
 import platform
+import signal
 import sys
 import threading
 import time
@@ -28,7 +29,7 @@ from pytest import MonkeyPatch
 from pytest_mock import MockerFixture
 
 import immich_ml.sessions.prepare as prepare_module
-from immich_ml import allocator
+from immich_ml import allocator, deaths
 from immich_ml.config import MaxBatchSize, PreloadModelData, Settings, settings
 from immich_ml.main import (
     LOAD_RETRY_AFTER_S,
@@ -45,7 +46,7 @@ from immich_ml.main import (
 from immich_ml.main import run_inference as run_request
 from immich_ml.models import fingerprint as fingerprint_module
 from immich_ml.models.base import InferenceEntry, InferenceModel
-from immich_ml.models.cache import ModelCache
+from immich_ml.models.cache import ModelCache, load_bytes
 from immich_ml.models.clip.textual import MClipTextualEncoder, OpenClipTextualEncoder
 from immich_ml.models.clip.visual import OpenClipVisualEncoder
 from immich_ml.models.facial_recognition.detection import FaceDetector
@@ -53,7 +54,7 @@ from immich_ml.models.facial_recognition.recognition import FaceRecognizer
 from immich_ml.models.ocr.ctc import logits, probabilities
 from immich_ml.models.ocr.detection import TextDetector
 from immich_ml.models.ocr.recognition import TextRecognizer
-from immich_ml.resources import Memory, read_resources
+from immich_ml.resources import Memory, OutOfMemory, read_oom_kills, read_resources
 from immich_ml.schemas import (
     FaceDetectionOptions,
     FaceRecognitionOptions,
@@ -663,7 +664,7 @@ class TestOrtSessions:
         ort_sessions("ViT-B-32__openai", providers=["CPUExecutionProvider"], threads=4)
 
         assert given_sess_options(ort_session).intra_op_num_threads == 4
-        assert OpenClipTextualEncoder.threads == 4 and OpenClipVisualEncoder.threads == 2
+        assert OpenClipTextualEncoder.threads == 4 and OpenClipVisualEncoder.threads == 1
 
     @pytest.mark.ov_device_ids(["CPU"])
     def test_sets_default_sess_options_if_openvino_cpu(self, ort_session: mock.Mock, ov_device_ids: list[str]) -> None:
@@ -2381,7 +2382,7 @@ class TestCache:
 
     async def test_keeps_every_model_with_enough_memory(self) -> None:
         memory: Memory = {"used": 1 * GiB, "limit": 16 * GiB, "source": "meminfo"}
-        model_cache = ModelCache(read_memory=lambda: memory)
+        model_cache = ModelCache(read_memory=lambda: memory, read_swap=lambda: None)
         first, second = loaded_entry(model_cache, "a"), loaded_entry(model_cache, "b")
         model_cache.get(second)
 
@@ -2391,8 +2392,8 @@ class TestCache:
         assert model_cache.recent_evictions() == 0
 
     async def test_unloads_the_least_recently_used_idle_models_until_one_to_load_fits(self) -> None:
-        memory: Memory = {"used": 900 * MiB, "limit": 1024 * MiB, "source": "cgroup2"}
-        model_cache = ModelCache(read_memory=lambda: memory)
+        memory: Memory = {"used": 950 * MiB, "limit": 1024 * MiB, "source": "cgroup2"}
+        model_cache = ModelCache(read_memory=lambda: memory, read_swap=lambda: None)
         older, newer, busy = (loaded_entry(model_cache, name) for name in ("older", "newer", "busy"))
         for entry in (older, newer, busy):
             model_cache.get(entry)
@@ -2402,7 +2403,8 @@ class TestCache:
         model_cache.get(to_load)
         model_cache._models[ModelCache.key(to_load)].loaded = False
 
-        # each unload gives back 150 MiB: two of them leave 424 MiB, enough for 300 and a reserve of 102
+        # each unload gives back 150 MiB: two of them leave 374 MiB, enough to prepare a model of no files (160) and a
+        # reserve of 102
         with model_cache.using(busy):
             model_cache.make_room(to_load)
 
@@ -2422,7 +2424,7 @@ class TestCache:
             with (tmp_path / name).open("wb") as file:
                 file.truncate(size)
         memory: Memory = {"used": 300 * MiB, "limit": 1024 * MiB, "source": "cgroup2"}
-        model_cache = ModelCache(read_memory=lambda: memory)
+        model_cache = ModelCache(read_memory=lambda: memory, read_swap=lambda: None)
         idle = loaded_entry(model_cache, "idle")
         mocker.patch.object(
             OpenClipVisualEncoder,
@@ -2447,8 +2449,38 @@ class TestCache:
         assert not idle_model.loaded
         assert model_cache.recent_evictions() == 1
 
+    async def test_needs_less_to_load_a_prepared_model_and_counts_swap(
+        self, tmp_path: Path, mocker: MockerFixture
+    ) -> None:
+        (tmp_path / "visual").mkdir()
+        with (tmp_path / "visual" / "model.onnx").open("wb") as file:
+            file.truncate(400 * MiB)
+        mocker.patch.object(
+            OpenClipVisualEncoder,
+            "create",
+            side_effect=lambda name, _: OpenClipVisualEncoder(name, cache_dir=tmp_path, model_format=ModelFormat.ONNX),
+        )
+        entry = InferenceEntry(OpenClipVisualEncoder, "ViT-B-32__openai", VisualOptions())
+        model = ModelCache().get(entry)
+
+        assert load_bytes(model) == 400 * MiB * 1.25 + 160 * MiB  # prepared the first time
+        (tmp_path / "visual" / "cpu" / "x86_64").mkdir(parents=True)
+        (tmp_path / "visual" / "cpu" / "x86_64" / "manifest.json").write_text("{}")
+        assert load_bytes(model) == 400 * MiB * 0.5 + 128 * MiB
+
+        # 328 MiB and a reserve of 102: 200 MiB of memory left and 300 of swap are enough, 200 alone is not
+        memory: Memory = {"used": 824 * MiB, "limit": 1024 * MiB, "source": "cgroup2"}
+        for swap, unloaded in ((300 * MiB, False), (None, True)):
+            model_cache = ModelCache(read_memory=lambda: memory, read_swap=lambda: swap)  # noqa: B023
+            idle = loaded_entry(model_cache, "idle")
+            idle_model = cast(mock.MagicMock, model_cache._models[ModelCache.key(idle)])
+            idle_model.unload.side_effect = partial(unload, idle_model, {"used": 0, "limit": 0, "source": "cgroup2"})
+            model_cache.get(entry)
+            model_cache.make_room(entry)
+            assert (not model_cache._models[ModelCache.key(idle)].loaded) is unloaded
+
     async def test_does_nothing_without_telling_its_memory(self) -> None:
-        model_cache = ModelCache(read_memory=lambda: None)
+        model_cache = ModelCache(read_memory=lambda: None, read_swap=lambda: None)
         idle, to_load = loaded_entry(model_cache, "idle"), loaded_entry(model_cache, "to_load")
         model_cache._models[ModelCache.key(to_load)].loaded = False
 
@@ -3052,6 +3084,138 @@ class TestLoadAttempts:
             model.unload()
 
 
+class TestDeaths:
+    WORKER = """
+import sys, time
+from pathlib import Path
+import immich_ml.deaths as deaths
+deaths.ROOT = Path(sys.argv[1])
+deaths.read_oom_kills = lambda root=None: 5
+deaths.worker_started()
+with deaths.running("job-1"), deaths.running("job-2"), deaths.running("../not-an-id"):
+    print("running", flush=True)
+    time.sleep(60)
+"""
+
+    def kill_worker(self, tmp_path: Path, monkeypatch: MonkeyPatch, oom_kills: int) -> int:
+        import subprocess
+
+        monkeypatch.setattr(deaths, "ROOT", tmp_path)
+        worker = subprocess.Popen([sys.executable, "-c", self.WORKER, str(tmp_path)], stdout=subprocess.PIPE, text=True)
+        assert worker.stdout is not None and worker.stdout.readline().strip() == "running"
+        worker.kill()  # SIGKILL, as the kernel kills
+        worker.wait()
+        monkeypatch.setattr(deaths, "read_oom_kills", lambda root=None: oom_kills)
+        return worker.pid
+
+    def test_tells_what_a_worker_killed_for_memory_was_running(self, tmp_path: Path, monkeypatch: MonkeyPatch) -> None:
+        pid = self.kill_worker(tmp_path, monkeypatch, oom_kills=6)
+
+        death = deaths.worker_exited(pid)
+
+        assert death is not None
+        assert death["requests"] == ["job-1", "job-2"]  # not what is not a plain id
+        assert death["outOfMemory"] is True
+        assert not (tmp_path / f"immich-ml-{os.getpid()}" / str(pid)).exists()
+        # a worker of this master tells it
+        monkeypatch.setattr("immich_ml.deaths.os.getppid", os.getpid)
+        assert deaths.recent_deaths() == [death]
+
+    def test_tells_a_worker_that_died_otherwise(self, tmp_path: Path, monkeypatch: MonkeyPatch) -> None:
+        pid = self.kill_worker(tmp_path, monkeypatch, oom_kills=5)
+
+        death = deaths.worker_exited(pid)
+
+        assert death is not None and death["outOfMemory"] is False
+
+    def test_keeps_nothing_of_a_worker_that_ran_nothing(self, tmp_path: Path, monkeypatch: MonkeyPatch) -> None:
+        monkeypatch.setattr(deaths, "ROOT", tmp_path)
+        monkeypatch.setattr("immich_ml.deaths.os.getppid", os.getpid)
+        deaths.worker_started()
+
+        assert deaths.worker_exited(os.getpid()) is None
+        assert deaths.recent_deaths() == []
+
+    def test_forgets_old_deaths(self, tmp_path: Path, monkeypatch: MonkeyPatch, mocker: MockerFixture) -> None:
+        monkeypatch.setattr(deaths, "ROOT", tmp_path)
+        monkeypatch.setattr("immich_ml.deaths.os.getppid", os.getpid)
+        for at in (0, deaths.KEPT_S + 1):
+            mocker.patch("immich_ml.deaths.time.time", return_value=1_000_000 + at)
+            deaths.worker_started()
+            with deaths.running(f"job-{at}"):
+                deaths.worker_exited(os.getpid())
+        assert [death["requests"] for death in deaths.recent_deaths()] == [[f"job-{deaths.KEPT_S + 1}"]]
+
+    def test_the_master_reads_a_worker_as_it_exits(self, mocker: MockerFixture) -> None:
+        from immich_ml import gunicorn_conf
+
+        exited = mocker.patch("immich_ml.deaths.worker_exited")
+        gunicorn_conf.child_exit(mock.Mock(), mock.Mock(pid=123))
+        exited.assert_called_once_with(123)
+
+        ended = mocker.patch("immich_ml.deaths.master_exited")
+        gunicorn_conf.on_exit(mock.Mock())
+        ended.assert_called_once_with()
+
+        started = mocker.patch("immich_ml.deaths.master_started")
+        gunicorn_conf.on_starting(mock.Mock())
+        started.assert_called_once_with()
+
+    def test_removes_the_folders_of_masters_that_are_gone(self, tmp_path: Path, monkeypatch: MonkeyPatch) -> None:
+        import subprocess
+
+        monkeypatch.setattr(deaths, "ROOT", tmp_path)
+        gone = subprocess.run([sys.executable, "-c", "import os; print(os.getpid())"], capture_output=True, text=True)
+        (tmp_path / f"immich-ml-{gone.stdout.strip()}" / "123").mkdir(parents=True)
+        (tmp_path / f"immich-ml-{os.getpid()}").mkdir()
+
+        deaths.master_started()
+
+        assert [path.name for path in tmp_path.iterdir()] == [f"immich-ml-{os.getpid()}"]
+
+    def test_marks_a_request_while_it_runs(
+        self, tmp_path: Path, monkeypatch: MonkeyPatch, mocker: MockerFixture
+    ) -> None:
+        monkeypatch.setattr(deaths, "ROOT", tmp_path)
+        deaths.worker_started()
+        folder = tmp_path / f"immich-ml-{os.getppid()}" / str(os.getpid())
+        seen: list[list[str]] = []
+
+        async def inference(*_: Any) -> dict[str, Any]:
+            seen.append(sorted(path.name for path in folder.iterdir() if not path.name.startswith(".")))
+            return {}
+
+        mocker.patch("immich_ml.main.run_inference", side_effect=inference)
+        response = TestClient(app).post(
+            "/predict",
+            data={"entries": json.dumps({"clip": {"textual": {"modelName": "ViT-B-32__openai"}}}), "text": "a dog"},
+            headers={"X-Immich-Request": "job-7"},
+        )
+
+        assert response.status_code == 200
+        assert seen == [["job-7"]]
+        assert [path.name for path in folder.iterdir() if not path.name.startswith(".")] == []
+
+    def test_tells_memory_that_ran_out_in_a_request(self, mocker: MockerFixture) -> None:
+        mocker.patch(
+            "immich_ml.main.run_inference",
+            side_effect=RuntimeError("[ONNXRuntimeError] : 6 : RUNTIME_EXCEPTION : Failed to allocate memory for 3 GB"),
+        )
+        response = TestClient(app).post(
+            "/predict",
+            data={"entries": json.dumps({"clip": {"textual": {"modelName": "ViT-B-32__openai"}}}), "text": "a dog"},
+        )
+
+        assert response.status_code == 500
+        assert response.json()["detail"]["outOfMemory"] is True
+
+    def test_tells_a_preparation_killed_for_memory(self, tmp_path: Path, mocker: MockerFixture) -> None:
+        mocker.patch("immich_ml.sessions.ort.subprocess.run", return_value=SimpleNamespace(returncode=-signal.SIGKILL))
+
+        with pytest.raises(OutOfMemory):
+            prepared(graph_spec(linear_graph(tmp_path)))
+
+
 class TestResources:
     def write(self, root: Path, files: dict[str, str]) -> Path:
         for name, content in files.items():
@@ -3076,9 +3240,13 @@ class TestResources:
             },
         )
 
-        assert read_resources(root) == {
+        assert read_resources(root) | {"cores": 0} == {
             "memory": {"used": 2147483648, "limit": 4294967296, "source": "cgroup2"},
             "pressure": {"some": 12.5, "full": 1.25},
+            "swap": None,
+            "cores": 0,
+            "oomKills": None,
+            "bootId": None,
         }
 
     def test_reads_the_memory_of_the_machine_for_a_container_without_a_limit(self, tmp_path: Path) -> None:
@@ -3092,10 +3260,9 @@ class TestResources:
             },
         )
 
-        assert read_resources(root) == {
-            "memory": {"used": 4000000 * 1024, "limit": 16000000 * 1024, "source": "meminfo"},
-            "pressure": {"some": 0.0, "full": 0.0},
-        }
+        resources = read_resources(root)
+        assert resources["memory"] == {"used": 4000000 * 1024, "limit": 16000000 * 1024, "source": "meminfo"}
+        assert resources["pressure"] == {"some": 0.0, "full": 0.0}
 
     def test_reads_cgroup_v1(self, tmp_path: Path) -> None:
         root = self.write(
@@ -3108,10 +3275,9 @@ class TestResources:
             },
         )
 
-        assert read_resources(root) == {
-            "memory": {"used": 1073741824, "limit": 2147483648, "source": "cgroup1"},
-            "pressure": None,
-        }
+        resources = read_resources(root)
+        assert resources["memory"] == {"used": 1073741824, "limit": 2147483648, "source": "cgroup1"}
+        assert resources["pressure"] is None
 
     def test_takes_an_unlimited_cgroup_v1_for_the_machine(self, tmp_path: Path) -> None:
         root = self.write(
@@ -3126,7 +3292,55 @@ class TestResources:
         assert read_resources(root)["memory"] == {"used": 4000000 * 1024, "limit": 16000000 * 1024, "source": "meminfo"}
 
     def test_tells_nothing_it_cannot_read(self, tmp_path: Path) -> None:
-        assert read_resources(tmp_path) == {"memory": None, "pressure": None}
+        resources = read_resources(tmp_path)
+        assert {key: value for key, value in resources.items() if key != "cores"} == {
+            "memory": None,
+            "pressure": None,
+            "swap": None,
+            "oomKills": None,
+            "bootId": None,
+        }
+        assert resources["cores"] >= 1  # the cores it may run on
+
+    def test_reads_swap_within_the_limit_of_its_container(self, tmp_path: Path) -> None:
+        meminfo = self.meminfo + "SwapTotal:       4000000 kB\nSwapFree:        3000000 kB\n"
+        root = self.write(tmp_path, {"proc/meminfo": meminfo})
+        assert read_resources(root)["swap"] == 3000000 * 1024
+
+        self.write(
+            tmp_path,
+            {"sys/fs/cgroup/memory.swap.max": "1073741824\n", "sys/fs/cgroup/memory.swap.current": "73741824\n"},
+        )
+        assert read_resources(root)["swap"] == 1000000000
+
+        self.write(tmp_path, {"sys/fs/cgroup/memory.swap.max": "max\n"})
+        assert read_resources(root)["swap"] == 3000000 * 1024
+
+    def test_reads_the_quota_of_cores_of_its_container(self, tmp_path: Path) -> None:
+        root = self.write(tmp_path, {"sys/fs/cgroup/cpu.max": "150000 100000\n"})
+        assert read_resources(root)["cores"] == min(1.5, len(os.sched_getaffinity(0)))
+
+        v1 = self.write(
+            tmp_path / "v1",
+            {"sys/fs/cgroup/cpu/cpu.cfs_quota_us": "50000\n", "sys/fs/cgroup/cpu/cpu.cfs_period_us": "100000\n"},
+        )
+        assert read_resources(v1)["cores"] == 0.5
+
+    def test_reads_the_kills_for_memory_of_its_container_else_of_the_machine(self, tmp_path: Path) -> None:
+        machine = self.write(tmp_path / "machine", {"proc/vmstat": "nr_free_pages 5\noom_kill 7\n"})
+        assert read_oom_kills(machine) == 7
+
+        v1 = self.write(
+            tmp_path / "v1",
+            {"sys/fs/cgroup/memory/memory.oom_control": "oom_kill_disable 0\nunder_oom 0\noom_kill 2\n"},
+        )
+        assert read_oom_kills(v1) == 2
+
+        v2 = self.write(
+            tmp_path / "v2",
+            {"sys/fs/cgroup/memory.events": "low 0\nhigh 0\nmax 4\noom 1\noom_kill 1\n", "proc/vmstat": "oom_kill 9\n"},
+        )
+        assert read_oom_kills(v2) == 1
 
     def test_answers_on_its_endpoint(self, mocker: MockerFixture) -> None:
         mocker.patch("immich_ml.main.read_resources", return_value={"memory": None, "pressure": None})
@@ -3134,4 +3348,5 @@ class TestResources:
         response = TestClient(app).get("/resources")
 
         assert response.status_code == 200
-        assert response.json() == {"memory": None, "pressure": None, "models": {"evictions": 0}}
+        assert response.json()["memory"] is None
+        assert response.json()["models"] == {"evictions": 0}

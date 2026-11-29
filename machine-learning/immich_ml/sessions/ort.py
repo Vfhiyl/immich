@@ -3,6 +3,7 @@ from __future__ import annotations
 import ctypes
 import pickle
 import platform
+import signal
 import subprocess
 import sys
 from collections.abc import Mapping, Sequence
@@ -20,6 +21,7 @@ from numpy.typing import NDArray
 from onnxruntime.capi.onnxruntime_pybind11_state import Fail, InvalidProtobuf
 from pydantic import BaseModel
 
+from immich_ml.resources import OutOfMemory
 from immich_ml.schemas import ModelInput, SessionNode, Shape
 
 from ..config import log, settings
@@ -272,6 +274,8 @@ def prepared(spec: GraphSpec) -> Path:
         if (graph := fresh(spec)) is None:
             if child.returncode == UNREADABLE:
                 raise InvalidProtobuf(f"{spec.model_path} could not be read")
+            if child.returncode == -signal.SIGKILL:  # as the kernel kills when memory runs out
+                raise OutOfMemory(f"Preparing {spec.model_path} was killed, as memory ran out")
             raise RuntimeError(f"Preparing {spec.model_path} failed; the output above says why")
     return graph
 

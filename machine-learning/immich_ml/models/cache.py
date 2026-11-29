@@ -9,16 +9,20 @@ from typing import Any
 from immich_ml import allocator
 from immich_ml.config import clean_name, log
 from immich_ml.models.base import InferenceEntry, InferenceModel
-from immich_ml.resources import Memory, read_resources
+from immich_ml.resources import Memory, read_resources, read_swap
 from immich_ml.schemas import Options
 
 Key = tuple[type[InferenceModel[Any]], str, Hashable]
 
 MiB = 1024 * 1024
-# What a model takes is not known before it is loaded: its own files twice (its weights mapped, and the arena of the
-# runtime), at least this much. Measured with the default models: CLIP 350 MB of files and 16 MB more, faces 170 MB
-# and 127 MB, text recognition 50 MB and 260 MB
-MIN_MODEL_BYTES = 300 * MiB
+# What loading a model takes, by its own files (measured, misc/measure/models.py, cos-design/resource-scheduling.md).
+# Its weights are mapped files: the kernel takes them back when memory runs short, and reads them again when a run
+# needs them (slower, never failing), so they take no room. Loading a graph prepared before takes anonymous memory of
+# up to half the files and 128 MiB at once (SigLIP2's text encoder of 1.1 GB: 384 MB; buffalo_l: 102 MB; CLIP's
+# image encoders: 13-21 MB); preparing it the first time (a child process) up to 1.25 times the files and 160 MiB
+# (SigLIP2's text encoder: 1179 MB; buffalo_l's recognition, 166 MB: 348 MB)
+LOAD_FILE_SHARE, LOAD_BYTES = 0.5, 128 * MiB
+PREPARE_FILE_SHARE, PREPARE_BYTES = 1.25, 160 * MiB
 # The memory left free besides what a model to load takes: a tenth of all, at most this much
 MAX_RESERVE_BYTES = 256 * MiB
 # Models evicted for memory are counted over this long, for the server to run one task at a time (see `/resources`)
@@ -38,6 +42,22 @@ def _model_bytes(model: InferenceModel[Any]) -> int:
         return 0
 
 
+def _prepared(model: InferenceModel[Any]) -> bool:
+    """Whether a graph was prepared from the model before (a manifest in a folder below its own, see sessions/ort.py)"""
+    try:
+        return any(model.model_path.parent.glob("*/*/**/manifest.json"))
+    except OSError:
+        return False
+
+
+def load_bytes(model: InferenceModel[Any]) -> int:
+    """The memory loading the model takes (see LOAD_BYTES)"""
+    files = _model_bytes(model)
+    if _prepared(model):
+        return int(files * LOAD_FILE_SHARE) + LOAD_BYTES
+    return int(files * PREPARE_FILE_SHARE) + PREPARE_BYTES
+
+
 class ModelCache:
     """
     The models loaded, each kept until unused for its ttl. Before a model is loaded, models unused at the moment are
@@ -46,13 +66,18 @@ class ModelCache:
     time.
     """
 
-    def __init__(self, read_memory: Callable[[], Memory | None] = lambda: read_resources()["memory"]) -> None:
+    def __init__(
+        self,
+        read_memory: Callable[[], Memory | None] = lambda: read_resources()["memory"],
+        read_swap: Callable[[], int | None] = read_swap,
+    ) -> None:
         self._models: dict[Key, InferenceModel[Any]] = {}
         self._expiries: dict[Key, asyncio.TimerHandle] = {}
         self._used_at: dict[Key, float] = {}
         self._in_use: Counter[Key] = Counter()
         self._evictions: list[float] = []
         self._read_memory = read_memory
+        self._read_swap = read_swap
 
     @staticmethod
     def key[O: Options](entry: InferenceEntry[O]) -> Key:
@@ -89,10 +114,11 @@ class ModelCache:
         model = self._models.get(key)
         if model is None or model.loaded:
             return
-        needed = max(2 * _model_bytes(model), MIN_MODEL_BYTES)
+        needed = load_bytes(model)
         while (memory := self._read_memory()) is not None:
             reserve = min(memory["limit"] // 10, MAX_RESERVE_BYTES)
-            if memory["limit"] - memory["used"] >= needed + reserve:
+            # swap takes what is not used at the moment (slower, not failing): what runs out is memory and swap
+            if memory["limit"] - memory["used"] + (self._read_swap() or 0) >= needed + reserve:
                 return
             idle = [k for k, m in self._models.items() if k != key and m.loaded and not self._in_use[k]]
             if not idle:

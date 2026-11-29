@@ -4,20 +4,20 @@ import os
 import signal
 import time
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import ExitStack, asynccontextmanager
+from contextlib import ExitStack, asynccontextmanager, contextmanager
 from functools import partial
-from typing import Any, AsyncGenerator, Callable
+from typing import Any, AsyncGenerator, Callable, Iterator
 from zipfile import BadZipFile
 
 import orjson
-from fastapi import Depends, FastAPI, File, Form, HTTPException
+from fastapi import Depends, FastAPI, File, Form, Header, HTTPException
 from fastapi.responses import JSONResponse, PlainTextResponse
 from onnxruntime.capi.onnxruntime_pybind11_state import InvalidProtobuf, NoSuchFile
 from PIL.Image import Image
 from pydantic import TypeAdapter, ValidationError
 from starlette.formparsers import MultiPartParser
 
-from immich_ml import allocator
+from immich_ml import allocator, deaths
 from immich_ml.models.base import InferenceModel
 from immich_ml.models.transforms import decode_pil
 from immich_ml.sessions.ort import flush_denormals
@@ -26,7 +26,7 @@ from .config import PreloadModelData, log, settings
 from .models.base import InferenceEntry
 from .models.cache import ModelCache
 from .pipeline import Clip, FacialRecognition, Ocr, PipelineRequest, Slot
-from .resources import read_resources
+from .resources import is_out_of_memory, read_resources
 from .schemas import (
     FaceDetectionOptions,
     FaceRecognitionOptions,
@@ -69,6 +69,7 @@ async def lifespan(_: FastAPI) -> AsyncGenerator[None, None]:
     )
 
     try:
+        deaths.worker_started()
         flush_denormals()  # for work that runs on the event loop's own thread
         if settings.request_threads > 0:
             # asyncio is a huge bottleneck for performance, so we use a thread pool to run blocking code
@@ -172,7 +173,14 @@ def resources() -> ORJSONResponse:
     The memory this service has and uses, for the server to hold back its jobs before it runs out, and the models it
     unloaded in the last minute to load others: the server then sends the tasks one at a time
     """
-    return ORJSONResponse({**read_resources(), "models": {"evictions": model_cache.recent_evictions()}})
+    return ORJSONResponse(
+        {
+            **read_resources(),
+            "models": {"evictions": model_cache.recent_evictions()},
+            # the requests workers were running as they died, killed for memory or not (see deaths.py)
+            "deaths": deaths.recent_deaths(),
+        }
+    )
 
 
 @app.post("/predict", dependencies=[Depends(update_state)])
@@ -180,18 +188,35 @@ async def predict(
     entries: list[InferenceEntry[Any]] = Depends(get_entries),
     image: bytes | None = File(default=None),
     text: str | None = Form(default=None),
+    request_id: str | None = Header(default=None, alias="X-Immich-Request"),
 ) -> Any:
-    if image is not None:
-        decoded = await run(lambda: decode_pil(image))
-        if decoded.width == 0 or decoded.height == 0:
-            raise HTTPException(400, "Image has zero width or height")
-        inputs: Image | str = decoded
-    elif text is not None:
-        inputs = text
-    else:
-        raise HTTPException(400, "Either image or text must be provided")
-    response = await run_inference(inputs, entries)
+    # the server finds what a worker was running if it dies, decoding included (see deaths.py)
+    with deaths.running(request_id), _telling_out_of_memory():
+        if image is not None:
+            decoded = await run(lambda: decode_pil(image))
+            if decoded.width == 0 or decoded.height == 0:
+                raise HTTPException(400, "Image has zero width or height")
+            inputs: Image | str = decoded
+        elif text is not None:
+            inputs = text
+        else:
+            raise HTTPException(400, "Either image or text must be provided")
+        response = await run_inference(inputs, entries)
     return ORJSONResponse(response)
+
+
+@contextmanager
+def _telling_out_of_memory() -> Iterator[None]:
+    """Memory that ran out without ending the worker: told as such (detail outOfMemory), not as the service failing"""
+    try:
+        yield
+    except HTTPException:
+        raise
+    except Exception as error:
+        if not is_out_of_memory(error):
+            raise
+        log.error(f"Out of memory: {error}")
+        raise HTTPException(500, {"message": str(error), "outOfMemory": True}) from error
 
 
 async def run_inference(payload: Image | str, entries: list[InferenceEntry[Any]]) -> InferenceResponse:
