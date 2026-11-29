@@ -21,6 +21,7 @@ import orjson
 import pytest
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
+from google.protobuf.message import DecodeError
 from onnxruntime.capi.onnxruntime_pybind11_state import InvalidProtobuf
 from PIL import Image
 from pytest import MonkeyPatch
@@ -67,6 +68,7 @@ from immich_ml.schemas import (
     VisualOptions,
 )
 from immich_ml.sessions.ann import AnnSession
+from immich_ml.sessions.external import externalize
 from immich_ml.sessions.ort import Device, GraphSpec, OrtSession, flush_denormals, fresh, prepared
 from immich_ml.sessions.policy import ShapePolicy, batches, runs
 from immich_ml.sessions.rknn import RknnSession
@@ -808,6 +810,78 @@ def linear_graph(directory: Path) -> Path:
 def graph_spec(model_path: Path, providers: list[str] | None = None, **fields: Any) -> GraphSpec:
     fields = {"pins": {}, "overrides": [], "disabled_optimizers": [], **fields}
     return GraphSpec(model_path, providers=providers or ["CPUExecutionProvider"], **fields)
+
+
+class TestExternalWeights:
+    def model(self, directory: Path) -> Path:
+        """A graph whose weights are inside it, a large one, a small one, and one in a file already"""
+        import onnx
+        from onnx import TensorProto, helper, numpy_helper
+
+        rng = np.random.default_rng(0)
+        large = numpy_helper.from_array(rng.random((64, 64), dtype=np.float32), name="large")
+        small = numpy_helper.from_array(rng.random((1, 64), dtype=np.float32), name="small")
+        graph = helper.make_graph(
+            [
+                helper.make_node("MatMul", ["input", "large"], ["product"]),
+                helper.make_node("Add", ["product", "small"], ["output"]),
+            ],
+            "graph",
+            [helper.make_tensor_value_info("input", TensorProto.FLOAT, ["batch", 64])],
+            [helper.make_tensor_value_info("output", TensorProto.FLOAT, ["batch", 64])],
+            [large, small],
+        )
+        directory.mkdir(parents=True, exist_ok=True)
+        path = directory / "model.onnx"
+        onnx.save(helper.make_model(graph, opset_imports=[helper.make_opsetid("", 17)], ir_version=9), path)
+        return path
+
+    def test_moves_the_large_weights_beside_the_graph_and_computes_the_same(self, tmp_path: Path) -> None:
+        import onnx
+
+        source = self.model(tmp_path / "download")
+        converted = externalize(source, tmp_path / "external")
+
+        model = onnx.load(converted.as_posix(), load_external_data=False)
+        locations = {tensor.name: tensor.data_location for tensor in model.graph.initializer}
+        assert locations == {"large": onnx.TensorProto.EXTERNAL, "small": onnx.TensorProto.DEFAULT}
+        offsets = {
+            tensor.name: {entry.key: entry.value for entry in tensor.external_data}
+            for tensor in model.graph.initializer
+            if tensor.external_data
+        }
+        assert offsets["large"]["location"] == "model.onnx.data"
+        assert int(offsets["large"]["offset"]) % 4096 == 0
+        assert int(offsets["large"]["length"]) == 64 * 64 * 4
+
+        x = np.random.default_rng(1).random((3, 64), dtype=np.float32)
+        expected = ort.InferenceSession(source.as_posix()).run(None, {"input": x})[0]
+        actual = ort.InferenceSession(converted.as_posix()).run(None, {"input": x})[0]
+        assert np.array_equal(expected, actual)
+
+        # what is external already stays so (converted again, nothing moves)
+        again = externalize(converted, tmp_path / "again")
+        assert (tmp_path / "again" / "model.onnx.data").stat().st_size == 0
+        assert onnx.load(again.as_posix(), load_external_data=False).graph.initializer[0].external_data
+
+    def test_tells_what_is_not_a_model(self, tmp_path: Path) -> None:
+        cut = tmp_path / "cut.onnx"
+        cut.write_bytes(self.model(tmp_path / "download").read_bytes()[:100])
+
+        with pytest.raises(DecodeError):
+            externalize(cut, tmp_path / "out")
+
+    def test_prepares_the_same_graph_from_the_weights_beside_it(self, tmp_path: Path) -> None:
+        source = self.model(tmp_path)
+        spec = graph_spec(source)
+
+        prepare_module.prepare(spec)
+
+        graph = prepared(spec)
+        assert not (spec.directory / "source").exists()  # the copy is gone, the graph has weights of its own
+        x = np.random.default_rng(2).random((2, 64), dtype=np.float32)
+        expected = ort.InferenceSession(source.as_posix()).run(None, {"input": x})[0]
+        assert np.allclose(ort.InferenceSession(graph.as_posix()).run(None, {"input": x})[0], expected, atol=1e-5)
 
 
 class TestPreparedGraphs:

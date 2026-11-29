@@ -12,6 +12,7 @@ from immich_model.runtime import apply_rewrites
 from onnxruntime.capi.onnxruntime_pybind11_state import InvalidProtobuf, NoSuchFile
 
 from ..config import settings
+from .external import externalize
 from .ort import UNREADABLE, GraphSpec, Manifest, fresh
 
 
@@ -29,10 +30,17 @@ def main() -> None:
 def prepare(spec: GraphSpec) -> None:
     rmtree(spec.directory, ignore_errors=True)  # whatever is here was made under other facts, or not finished
     spec.directory.mkdir(parents=True)
-    graph = rewritten(spec, narrowed(spec))
     if spec.provider == "CPUExecutionProvider":
-        graph = prepacked(spec, graph)  # allows mmap'ing the file instead of prepacking to dirty heap memory
-    elif spec.directory.as_posix() in spec.provider_options[0].values():
+        # from a copy with its weights beside it, mapped rather than parsed into memory (see external.py); the graph
+        # saved has weights of its own, so the copy goes once it is
+        source = spec.directory / "source"
+        graph = prepacked(spec, rewritten(spec, externalize(spec.model_path, source)))
+        rmtree(source)
+        manifest = Manifest(facts=spec.facts, graph=graph.relative_to(spec.model_path.parent).as_posix())
+        spec.manifest.write_text(manifest.model_dump_json())  # last, so that it means complete
+        return
+    graph = rewritten(spec, narrowed(spec))
+    if spec.directory.as_posix() in spec.provider_options[0].values():
         spec.session(graph)  # the provider keeps what it compiles, in the directory it was given
     manifest = Manifest(facts=spec.facts, graph=graph.relative_to(spec.model_path.parent).as_posix())
     spec.manifest.write_text(manifest.model_dump_json())  # last, so that it means complete
