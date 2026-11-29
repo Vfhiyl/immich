@@ -1,5 +1,6 @@
 import { NotificationLevel, SystemMetadataKey } from 'src/enum.js';
 import { MemoryKillService } from 'src/services/memory-kill.service.js';
+import { MachineLearningOutOfMemoryError } from 'src/utils/job-retry.js';
 import { MemoryKillState } from 'src/utils/memory-kills.js';
 import { UserFactory } from 'test/factories/user.factory.js';
 import { ServiceMocks, newTestService } from 'test/utils.js';
@@ -61,6 +62,15 @@ describe(MemoryKillService.name, () => {
     expect(state!.kills).toEqual([
       { at: expect.any(String), what: ['a program of AssetGenerateThumbnails'], count: 1 },
     ]);
+  });
+
+  it('should count a photo machine learning ran out of memory on', async () => {
+    await sut.onJobError({
+      job: { name: 'SmartSearch' } as never,
+      error: new MachineLearningOutOfMemoryError('The machine learning service was killed as memory ran out'),
+    });
+
+    expect(state!.kills).toEqual([{ at: expect.any(String), what: ['machine learning, for SmartSearch'], count: 1 }]);
   });
 
   it('should count the background worker the kernel killed, as the supervisor tells it', async () => {

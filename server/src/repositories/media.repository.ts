@@ -43,8 +43,7 @@ import type {
   VideoStreamInfo,
 } from 'src/types.js';
 import { getDerivedScale } from 'src/utils/derived-size.js';
-import { JobRetryLater, getJobRetryData } from 'src/utils/job-retry.js';
-import { AdmissionPriority, AdmissionTimeout, MemoryAdmission } from 'src/utils/memory-admission.js';
+import { AdmissionPriority, admitHeavyWork, localAdmission } from 'src/utils/memory-admission.js';
 import {
   estimateImageDecode,
   estimateVideoPreview,
@@ -127,11 +126,6 @@ const toQuarterTurns = ({ a, b, c, d }: { a: number; b: number; c: number; d: nu
   throw new Error(`Not a quarter turn: ${JSON.stringify(target)}`);
 };
 
-/** How long a job waits for the memory of its heavy work before it lets the next job of its queue run (see admit) */
-const ADMISSION_WAIT_MS = 30 * 1000;
-/** When a job put back for memory is taken again */
-const ADMISSION_RETRY_DELAY_MS = 60 * 1000;
-
 /** The size of the frames of a video, in bits of a sample (10 for yuv420p10le) */
 const videoSize = ({ width, height, pixelFormat }: VideoStreamInfo) => ({
   width,
@@ -141,8 +135,9 @@ const videoSize = ({ width, height, pixelFormat }: VideoStreamInfo) => ({
 
 @Injectable()
 export class MediaRepository {
-  /** The heavy operations of this process: decoding images, running ffmpeg (see admitImage) */
-  private admission = new MemoryAdmission();
+  /** The heavy operations of this process: decoding images, running ffmpeg (see admitImage), shared with machine
+  learning on this machine */
+  private admission = localAdmission;
 
   constructor(private logger: LoggingRepository) {
     this.logger.setContext(MediaRepository.name);
@@ -338,7 +333,7 @@ export class MediaRepository {
   With `threads` 0 (as many as there are cores), `fitThreads` first
   */
   admitVideo(video: VideoStreamInfo, threads: number, priority: AdmissionPriority): Promise<AsyncDisposable> {
-    return this.admit(estimateVideoTranscode({ ...videoSize(video), threads }), priority);
+    return this.admit(estimateVideoTranscode({ ...videoSize(video), threads }), priority, threads);
   }
 
   /** Waits until there is the memory of ffmpeg picking the frame of `video` its preview is made from (see admitImage) */
@@ -352,24 +347,9 @@ export class MediaRepository {
     return fitThreads(videoSize(video), Math.floor(cores), bytes);
   }
 
-  /**
-  In a job, waits for the memory up to ADMISSION_WAIT_MS, then puts the job back in its queue (JobRetryLater), so
-  that the next job of its queue runs meanwhile; it keeps when it began to wait, and once it waited long enough, the
-  memory is kept for it (see MemoryAdmission). Outside of a job (the api) it waits until admitted
-  */
-  private async admit(bytes: number, priority: AdmissionPriority): Promise<AsyncDisposable> {
-    const job = getJobRetryData();
-    const since = job?.admissionWaitingSince ?? Date.now();
-    let release: () => void;
-    try {
-      release = await this.admission.acquire(bytes, priority, job ? { since, waitLimitMs: ADMISSION_WAIT_MS } : {});
-    } catch (error) {
-      if (error instanceof AdmissionTimeout) {
-        throw new JobRetryLater('Waiting for memory', ADMISSION_RETRY_DELAY_MS, { admissionWaitingSince: since });
-      }
-      throw error;
-    }
-    return { [Symbol.asyncDispose]: () => Promise.resolve(release()) };
+  /** See admitHeavyWork */
+  private admit(bytes: number, priority: AdmissionPriority, threads = 1): Promise<AsyncDisposable> {
+    return admitHeavyWork(this.admission, bytes, priority, threads);
   }
 
   /** Frees what an image decoded by decodeImage holds beyond its memory: the file of its pixels */

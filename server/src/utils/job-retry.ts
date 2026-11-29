@@ -21,14 +21,19 @@ export interface JobRetryData {
   admissionWaitingSince: number;
   /** The times in a row it failed because of the environment (see isEnvironmentFailure) */
   environmentRetries: number;
+  /**
+  Its request to machine learning was running as the service's worker was killed for memory, with others: it runs
+  alone next, to tell whether it was the one (see MachineLearningRepository)
+  */
+  machineLearningAlone: boolean;
 }
 
 const context = new AsyncLocalStorage<Partial<JobRetryData>>();
 
 /** Runs a job with what it kept across the times it was put back (see getJobRetryData) */
 export const withJobRetryData = <T>(data: unknown, run: () => T): T => {
-  const { admissionWaitingSince, environmentRetries } = (data ?? {}) as Partial<JobRetryData>;
-  return context.run({ admissionWaitingSince, environmentRetries }, run);
+  const { admissionWaitingSince, environmentRetries, machineLearningAlone } = (data ?? {}) as Partial<JobRetryData>;
+  return context.run({ admissionWaitingSince, environmentRetries, machineLearningAlone }, run);
 };
 
 /** Of the job that runs, what it kept; undefined outside of a job (a request of the api) */
@@ -39,6 +44,18 @@ export class MachineLearningUnavailableError extends Error {
   constructor(message: string) {
     super(message);
     this.name = 'MachineLearningUnavailableError';
+  }
+}
+
+/**
+The machine learning service ran out of memory on a request: its worker was killed for memory as it ran it alone, or
+the memory it asked for was not there. A failure of the file (it needs more memory than there is), told as running
+out of memory (see isKilledProgram)
+*/
+export class MachineLearningOutOfMemoryError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'MachineLearningOutOfMemoryError';
   }
 }
 

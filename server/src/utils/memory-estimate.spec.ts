@@ -1,5 +1,6 @@
 import {
   estimateImageDecode,
+  estimateMachineLearning,
   estimateVideoPreview,
   estimateVideoTranscode,
   fitThreads,
@@ -66,5 +67,32 @@ describe('estimating the memory of ffmpeg', () => {
     expect(fitThreads(video, 32, estimateVideoTranscode({ ...video, threads: 4 }))).toBe(4);
     expect(fitThreads(video, 32, 100 * MB)).toBe(1);
     expect(fitThreads(video, 1, 8000 * MB)).toBe(1);
+  });
+});
+
+describe('estimating the memory of a request to machine learning', () => {
+  // measured with the arena of ONNX Runtime and without (misc/measure/models.py): the larger
+  it('should cover what each task took on a photo, a long screenshot and a page of text', () => {
+    within(estimateMachineLearning('clip', { width: 1440, height: 1920 }), 14);
+    within(estimateMachineLearning('clip', { width: 1440, height: 11_000 }), 71);
+    within(estimateMachineLearning('faces', { width: 1440, height: 1920 }), 74);
+    within(estimateMachineLearning('ocr', { width: 1440, height: 1920 }), 69);
+    within(estimateMachineLearning('ocr', { width: 1440, height: 11_000 }), 628);
+  });
+
+  it('should detect text on the photo with its short side at the resolution, its long side as long as it is', () => {
+    const MiB = 1024 * 1024;
+    // 736 x 5622 (rounded to 32: 5632)
+    expect(estimateMachineLearning('ocr', { width: 1440, height: 11_000 })).toBe(
+      64 * MiB + 1440 * 11_000 * 4 + 736 * 5632 * 160,
+    );
+    // smaller than the resolution: as it is
+    expect(estimateMachineLearning('ocr', { width: 640, height: 480 })).toBe(
+      64 * MiB + 640 * 480 * 4 + 640 * 480 * 160,
+    );
+    // a larger resolution, a larger canvas
+    expect(estimateMachineLearning('ocr', { width: 1440, height: 1920 }, 1440)).toBeGreaterThan(
+      estimateMachineLearning('ocr', { width: 1440, height: 1920 }),
+    );
   });
 });

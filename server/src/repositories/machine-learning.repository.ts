@@ -1,11 +1,21 @@
 import { Injectable } from '@nestjs/common';
 import { Duration } from 'luxon';
+import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
+import sharp from 'sharp';
 import { MachineLearningConfig } from 'src/dtos/config.dto.js';
 import { LoggingRepository } from 'src/repositories/logging.repository.js';
-import { MachineLearningUnavailableError } from 'src/utils/job-retry.js';
+import {
+  JobRetryLater,
+  MachineLearningOutOfMemoryError,
+  MachineLearningUnavailableError,
+  getJobRetryData,
+} from 'src/utils/job-retry.js';
+import { AdmissionPriority, MemoryAdmission, admitHeavyWork, localAdmission } from 'src/utils/memory-admission.js';
+import { MachineLearningWork, estimateMachineLearning } from 'src/utils/memory-estimate.js';
 import type { ResourceSample } from 'src/utils/ml-backoff.js';
 import type { ReportedModel } from 'src/utils/ml-models.js';
+import { readBootId } from 'src/utils/server-resources.js';
 
 export interface BoundingBox {
   x1: number;
@@ -103,6 +113,49 @@ export const getReportedModel = (response: ModelsResponse, task: ModelTask, name
 export type MachineLearningRequest = ClipVisualRequest | ClipTextualRequest | FacialRecognitionRequest | OcrRequest;
 export type TextEncodingOptions = ModelOptions & { language?: string };
 
+/** How long what a service told of its resources is taken as it is, for the requests that wait for them */
+const RESOURCES_FRESH_MS = 2000;
+/** How long the server looks for the death of a worker after a request to it broke off */
+const DEATH_WAIT_MS = 15_000;
+/** When a job whose request ran out of memory with others runs again, alone */
+const OUT_OF_MEMORY_RETRY_MS = 10_000;
+
+/** What a request does to a photo, and the memory it takes (see estimateMachineLearning) */
+type Work = { kind: MachineLearningWork; bytes: number };
+
+/** What the request for the photo at `path` does, by its task, and by the size of the photo (a header read only) */
+const getWork = async (path: string, config: MachineLearningRequest): Promise<Work | undefined> => {
+  const kind: MachineLearningWork | undefined =
+    ModelTask.OCR in config
+      ? 'ocr'
+      : ModelTask.FACIAL_RECOGNITION in config
+        ? 'faces'
+        : ModelTask.SEARCH in config
+          ? 'clip'
+          : undefined;
+  if (!kind) {
+    return;
+  }
+  const { width, height } = await sharp(path, { limitInputPixels: false, unlimited: true })
+    .metadata()
+    .catch(() => ({ width: undefined, height: undefined }));
+  const resolution =
+    ModelTask.OCR in config ? config[ModelTask.OCR][ModelType.DETECTION].options.maxResolution : undefined;
+  // unknown: as large as a preview may be (16 MP)
+  const size = width && height ? { width, height } : { width: 4000, height: 4000 };
+  return { kind, bytes: estimateMachineLearning(kind, size, resolution) };
+};
+
+/** The detail of a failed answer of the service, as FastAPI sends it ({ detail }), when it is an object */
+const readErrorDetail = async (response: Response) => {
+  try {
+    const { detail } = (await response.json()) as { detail?: string | { message?: string; outOfMemory?: boolean } };
+    return typeof detail === 'object' ? detail : undefined;
+  } catch {
+    return;
+  }
+};
+
 @Injectable()
 export class MachineLearningRepository {
   private healthyMap: Record<string, boolean> = {};
@@ -110,6 +163,10 @@ export class MachineLearningRepository {
   private _config?: MachineLearningConfig;
   /** While memory is short: what requests for photos wait for (see `MachineLearningBackoffService`) */
   private held?: { promise: Promise<void>; release: () => void };
+  /** The heavy work admitted to services on other machines, each by its memory and cores (see admissionFor) */
+  private admissions = new Map<string, MemoryAdmission>();
+  /** What each service told of its resources lately (see getRecentResources) */
+  private resources = new Map<string, { at: number; sample: Promise<ResourceSample | null> }>();
 
   private get config(): MachineLearningConfig {
     if (!this._config) {
@@ -210,23 +267,46 @@ export class MachineLearningRepository {
       await this.held.promise;
     }
     const formData = await this.getFormData(payload, config);
+    const work = 'imagePath' in payload ? await getWork(payload.imagePath, config) : undefined;
 
     for (const url of [
       // try healthy servers first
       ...this.config.urls.filter((url) => this.isHealthy(url)),
       ...this.config.urls.filter((url) => !this.isHealthy(url)),
     ]) {
+      // the photo waits for the memory and a core of the machine the service runs on, as the server's heavy work does
+      await using _admitted = work ? await this.admit(url, work) : undefined;
+      // the service tells what a worker was running if it dies (machine-learning/immich_ml/deaths.py)
+      const requestId = randomUUID();
       try {
-        const response = await fetch(new URL('predict', url), { method: 'POST', body: formData });
+        const response = await fetch(new URL('predict', url), {
+          method: 'POST',
+          body: formData,
+          headers: { 'X-Immich-Request': requestId },
+        });
         if (response.ok) {
           this.setHealthy(url, true);
           return response.json();
         }
 
+        const detail = await readErrorDetail(response);
+        if (detail?.outOfMemory) {
+          this.ranOutOfMemory(`The machine learning service ran out of memory: ${detail.message}`);
+        }
         this.logger.warn(
           `Machine learning request to "${url}" failed with status ${response.status}: ${response.statusText}`,
         );
       } catch (error: Error | unknown) {
+        if (error instanceof MachineLearningOutOfMemoryError || error instanceof JobRetryLater) {
+          throw error;
+        }
+        const death = 'imagePath' in payload ? await this.findDeath(url, requestId) : undefined;
+        if (death?.outOfMemory) {
+          this.ranOutOfMemory(
+            `The machine learning service was killed as memory ran out, running this photo${death.requests.length > 1 ? ` with ${death.requests.length - 1} other(s)` : ''}`,
+            death.requests.length,
+          );
+        }
         this.logger.warn(`Machine learning request to "${url}" failed`, error);
       }
 
@@ -236,6 +316,95 @@ export class MachineLearningRepository {
     throw new MachineLearningUnavailableError(
       `Machine learning request '${JSON.stringify(config)}' failed for all URLs`,
     );
+  }
+
+  /**
+  A request ran out of memory: a failure of its photo when it ran alone (it needs more than there is), or else, in a
+  job, the job runs again alone (see JobRetryData.machineLearningAlone), to tell whether it was the one
+  */
+  private ranOutOfMemory(message: string, running = 1): never {
+    const job = getJobRetryData();
+    if (running > 1 && job && !job.machineLearningAlone) {
+      throw new JobRetryLater(`${message}: it runs again alone`, OUT_OF_MEMORY_RETRY_MS, {
+        machineLearningAlone: true,
+      });
+    }
+    throw new MachineLearningOutOfMemoryError(message);
+  }
+
+  /**
+  Waits until the request for `work` may run: with the heavy work of this process when the service runs on this
+  machine, else by the memory and cores the service tells; not at all when it does not tell them (upstream's). A job
+  to run alone waits until nothing else runs
+  */
+  private async admit(url: string, work: Work): Promise<AsyncDisposable | undefined> {
+    const admission = await this.admissionFor(url);
+    if (!admission) {
+      return;
+    }
+    const bytes = getJobRetryData()?.machineLearningAlone ? Number.MAX_SAFE_INTEGER : work.bytes;
+    return admitHeavyWork(admission, bytes, AdmissionPriority.Background);
+  }
+
+  private async admissionFor(url: string): Promise<MemoryAdmission | undefined> {
+    const sample = await this.getRecentResources(url);
+    if (!sample?.memory) {
+      return;
+    }
+    if (sample.bootId && sample.bootId === (await readBootId())) {
+      return localAdmission;
+    }
+    let admission = this.admissions.get(url);
+    if (!admission) {
+      admission = new MemoryAdmission(
+        async () => {
+          const recent = await this.getRecentResources(url);
+          return recent?.memory ? recent.memory.limit - recent.memory.used + (recent.swap ?? 0) : 0;
+        },
+        async () => {
+          const recent = await this.getRecentResources(url);
+          // one that does not tell its cores is not held to them
+          return recent?.cores ?? Infinity;
+        },
+      );
+      this.admissions.set(url, admission);
+    }
+    return admission;
+  }
+
+  /** What `url` told of its resources in the last few seconds, else now */
+  private getRecentResources(url: string) {
+    const recent = this.resources.get(url);
+    if (recent && Date.now() - recent.at < RESOURCES_FRESH_MS) {
+      return recent.sample;
+    }
+    const sample = this.getResources(url);
+    this.resources.set(url, { at: Date.now(), sample });
+    return sample;
+  }
+
+  /**
+  The death of the worker that ran `requestId`, if it died: the service tells it once its master took notice and a new
+  worker answers (a few seconds)
+  */
+  private async findDeath(url: string, requestId: string) {
+    const until = Date.now() + DEATH_WAIT_MS;
+    let unanswered = 0;
+    while (Date.now() < until) {
+      const sample = await this.getResources(url);
+      const death = sample?.deaths?.find(({ requests }) => requests.includes(requestId));
+      if (death) {
+        return death;
+      }
+      // a service that answers without telling deaths (upstream's) did not keep them; one that is away is away
+      if ((sample && sample.deaths === undefined) || (sample === null && ++unanswered >= 3)) {
+        return;
+      }
+      if (sample) {
+        unanswered = 0;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 1000));
+    }
   }
 
   async ping(url: string): Promise<boolean> {

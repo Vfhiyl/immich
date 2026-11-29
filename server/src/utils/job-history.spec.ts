@@ -1,4 +1,5 @@
 import { JobFailureCategory, JobHistoryRecorder, classifyJobFailure, getFailureReason } from 'src/utils/job-history.js';
+import { MachineLearningOutOfMemoryError, isEnvironmentFailure } from 'src/utils/job-retry.js';
 
 const at = (minutes: number) => new Date(Date.UTC(2026, 10, 2, 10, minutes));
 
@@ -14,6 +15,11 @@ describe('the history of jobs', () => {
       JobFailureCategory.OutOfMemory,
     );
     expect(classifyJobFailure(new Error('failed for all URLs'), true)).toBe(JobFailureCategory.Environment);
+    expect(classifyJobFailure(new MachineLearningOutOfMemoryError('killed as memory ran out'), false)).toBe(
+      JobFailureCategory.OutOfMemory,
+    );
+    // a failure of the photo, not of the environment: it counts as an attempt on it
+    expect(isEnvironmentFailure(new MachineLearningOutOfMemoryError('killed as memory ran out'))).toBe(false);
   });
 
   it('should group failures by their error, without what differs from one file to another', () => {

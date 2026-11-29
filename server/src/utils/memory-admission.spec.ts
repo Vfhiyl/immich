@@ -17,11 +17,13 @@ const machine = (available: number) => {
 };
 
 const flush = () => new Promise((resolve) => setImmediate(resolve));
+// the cores of the machine, as the test sets them
+const cores = () => Promise.resolve(32);
 
 describe(MemoryAdmission.name, () => {
   it('should let operations run together while they fit, and the next when one ends', async () => {
     // 1 GiB available: 1024 - 64 (margin) = 960 MiB for operations
-    const sut = new MemoryAdmission(machine(1024 * MiB).read);
+    const sut = new MemoryAdmission(machine(1024 * MiB).read, cores);
     const started: string[] = [];
     const start = (name: string, bytes: number) =>
       sut.acquire(bytes).then((release) => {
@@ -42,7 +44,7 @@ describe(MemoryAdmission.name, () => {
   });
 
   it('should run an operation larger than all the memory when nothing else runs', async () => {
-    const sut = new MemoryAdmission(machine(512 * MiB).read);
+    const sut = new MemoryAdmission(machine(512 * MiB).read, cores);
     const started: string[] = [];
 
     const small = await sut.acquire(100 * MiB);
@@ -60,7 +62,7 @@ describe(MemoryAdmission.name, () => {
   });
 
   it('should start the waiting operations by priority, then in order', async () => {
-    const sut = new MemoryAdmission(machine(1024 * MiB).read);
+    const sut = new MemoryAdmission(machine(1024 * MiB).read, cores);
     const started: string[] = [];
     const blocker = await sut.acquire(955 * MiB);
     for (const [name, priority] of [
@@ -80,7 +82,7 @@ describe(MemoryAdmission.name, () => {
   });
 
   it('should start a smaller operation after one that does not fit, rather than wait behind it', async () => {
-    const sut = new MemoryAdmission(machine(1024 * MiB).read);
+    const sut = new MemoryAdmission(machine(1024 * MiB).read, cores);
     const started: string[] = [];
     const running = await sut.acquire(600 * MiB);
     void sut.acquire(500 * MiB).then(() => void started.push('large'));
@@ -96,7 +98,7 @@ describe(MemoryAdmission.name, () => {
   it('should keep the memory for one that waited 10 minutes: no other passes it any more', async () => {
     vi.useFakeTimers();
     try {
-      const sut = new MemoryAdmission(machine(1024 * MiB).read);
+      const sut = new MemoryAdmission(machine(1024 * MiB).read, cores);
       const started: string[] = [];
       const running = await sut.acquire(600 * MiB);
       // it began to wait 10 minutes ago (before it was put back in its queue and taken again)
@@ -118,7 +120,7 @@ describe(MemoryAdmission.name, () => {
   it('should give up after its wait limit, unless the memory is kept for it', async () => {
     vi.useFakeTimers();
     try {
-      const sut = new MemoryAdmission(machine(1024 * MiB).read);
+      const sut = new MemoryAdmission(machine(1024 * MiB).read, cores);
       const running = await sut.acquire(900 * MiB);
       const since = Date.now();
       const waiting = sut.acquire(500 * MiB, AdmissionPriority.Background, { waitLimitMs: 30_000 });
@@ -144,7 +146,7 @@ describe(MemoryAdmission.name, () => {
 
   it('should fit fewer while others take memory meanwhile', async () => {
     const memory = machine(1024 * MiB);
-    const sut = new MemoryAdmission(memory.read);
+    const sut = new MemoryAdmission(memory.read, cores);
     const started: string[] = [];
     const first = await sut.acquire(300 * MiB);
     // machine learning loads a model: 500 MiB fewer available, besides the 300 of the first
@@ -161,8 +163,39 @@ describe(MemoryAdmission.name, () => {
     expect(started).toEqual(['second']);
   });
 
+  it('should keep the threads of what runs within the cores, and run more than all of them alone', async () => {
+    const sut = new MemoryAdmission(machine(4096 * MiB).read, () => Promise.resolve(2));
+    const started: string[] = [];
+    const start = (name: string, threads: number) =>
+      sut.acquire(10 * MiB, AdmissionPriority.Background, { threads }).then((release) => {
+        started.push(name);
+        return release;
+      });
+
+    const a = start('a', 1);
+    const b = start('b', 1);
+    const c = start('c', 1);
+    await flush();
+    // memory for all, cores for two
+    expect(started).toEqual(['a', 'b']);
+    (await a)();
+    await flush();
+    expect(started).toEqual(['a', 'b', 'c']);
+
+    const wide = start('ffmpeg of 4 threads', 4);
+    await flush();
+    expect(started).toHaveLength(3);
+    (await b)();
+    (await c)();
+    await flush();
+    expect(started.at(-1)).toBe('ffmpeg of 4 threads');
+    expect(sut.state).toMatchObject({ running: 1, threads: 4 });
+    (await wide)();
+    expect(sut.state).toMatchObject({ running: 0, threads: 0 });
+  });
+
   it('should release once, however often it is called', async () => {
-    const sut = new MemoryAdmission(machine(1024 * MiB).read);
+    const sut = new MemoryAdmission(machine(1024 * MiB).read, cores);
     const release = await sut.acquire(100 * MiB);
     release();
     release();
@@ -171,7 +204,7 @@ describe(MemoryAdmission.name, () => {
   });
 
   it('should release when the operation fails', async () => {
-    const sut = new MemoryAdmission(machine(1024 * MiB).read);
+    const sut = new MemoryAdmission(machine(1024 * MiB).read, cores);
 
     await expect(
       sut.run(100 * MiB, AdmissionPriority.Background, () => Promise.reject(new Error('broken'))),
@@ -196,6 +229,19 @@ describe(readAvailableMemory.name, () => {
   it('should read what the machine has available', async () => {
     using dir = root({ 'proc/meminfo': meminfo });
     await expect(readAvailableMemory(dir.path)).resolves.toBe(1024 * MiB);
+  });
+
+  it('should count the swap free, within the swap limit of its cgroup', async () => {
+    const swap = 'SwapTotal:       4194304 kB\nSwapFree:        2097152 kB\n';
+    using machineOnly = root({ 'proc/meminfo': meminfo + swap });
+    await expect(readAvailableMemory(machineOnly.path)).resolves.toBe(3072 * MiB);
+
+    using limited = root({
+      'proc/meminfo': meminfo + swap,
+      'sys/fs/cgroup/memory.swap.max': `${512 * MiB}\n`,
+      'sys/fs/cgroup/memory.swap.current': `${256 * MiB}\n`,
+    });
+    await expect(readAvailableMemory(limited.path)).resolves.toBe(1280 * MiB);
   });
 
   it('should read what is left within the limit of a cgroup v2, its inactive file pages given back', async () => {

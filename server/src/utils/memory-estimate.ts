@@ -120,3 +120,35 @@ export const fitThreads = (
   }
   return threads;
 };
+
+/** What a request to machine learning does to the photo it sends (one task, as the jobs send them) */
+export type MachineLearningWork = 'clip' | 'faces' | 'ocr';
+
+/**
+The peak memory (bytes) of the machine learning service running `work` on a preview of `width` x `height`, besides the
+model loaded. Measured (misc/measure/models.py, cos-design/resource-scheduling.md, without ONNX Runtime's arena, the
+service's default): decoding the photo, about 4 bytes a pixel (a long screenshot of 1440 x 11000: +62-71 MB for CLIP);
+CLIP's image encoder takes a fixed input (+14 MB); finding faces a fixed canvas of 640 x 640, and their recognition
+batches of 4 faces (+47-74 MB); text detection works on the photo with its short side at `ocrResolution` and its long
+side as long as it is, some 100-150 bytes a pixel of that canvas (the screenshot on 736 x 5622: +423-628 MB)
+*/
+export const estimateMachineLearning = (
+  work: MachineLearningWork,
+  { width, height }: { width: number; height: number },
+  ocrResolution = 736,
+) => {
+  const decode = width * height * 4;
+  switch (work) {
+    case 'clip': {
+      return 16 * MiB + decode;
+    }
+    case 'faces': {
+      return 96 * MiB + decode;
+    }
+    case 'ocr': {
+      const scale = Math.min(ocrResolution / Math.min(width, height), 1);
+      const side = (value: number) => Math.max(Math.round((value * scale) / 32) * 32, 32);
+      return 64 * MiB + decode + side(width) * side(height) * 160;
+    }
+  }
+};

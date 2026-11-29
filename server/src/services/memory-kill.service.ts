@@ -44,7 +44,11 @@ export class MemoryKillService extends BaseService {
   @OnEvent({ name: 'JobError' })
   async onJobError({ job, error }: ArgOf<'JobError'>) {
     if (isKilledProgram(error)) {
-      await this.record(`a program of ${job.name}`);
+      await this.record(
+        error.name === 'MachineLearningOutOfMemoryError'
+          ? `machine learning, for ${job.name}`
+          : `a program of ${job.name}`,
+      );
     }
   }
 

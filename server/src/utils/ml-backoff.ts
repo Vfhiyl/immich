@@ -6,6 +6,14 @@ export interface ResourceSample {
   pressure: { some: number; full: number } | null;
   /** The models it unloaded in the last minute to load others (as it has too little memory for all of them) */
   models?: { evictions: number } | null;
+  /** The swap it may still use (free, within the swap limit of its container) */
+  swap?: number | null;
+  /** The cores it may use */
+  cores?: number;
+  /** The boot of its machine: the server's own when they share it */
+  bootId?: string | null;
+  /** The requests its workers were running as they died in the last minutes, and whether memory ran out */
+  deaths?: Array<{ at: number; requests: string[]; outOfMemory: boolean }>;
 }
 
 export enum BackoffLevel {

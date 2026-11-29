@@ -65,6 +65,12 @@ export const readOomKills = async (root = '/') => {
   return null;
 };
 
+/** The boot of the machine (as the machine learning service tells its own: the same when they share a machine) */
+export const readBootId = async (root = '/') => {
+  const bootId = await read(join(root, 'proc/sys/kernel/random/boot_id'));
+  return bootId?.trim() ?? null;
+};
+
 /** The cores the server may use: those it may run on, or fewer when its container has a quota (cgroup v2 cpu.max) */
 export const readCpuLimit = async (root = '/') => {
   const cores = availableParallelism();

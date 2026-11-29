@@ -637,10 +637,20 @@ export class FakeMachineLearning {
   });
   fingerprint = 'a'.repeat(64);
   /** What `GET /resources` answers, as this fork's service does; null answers 404, as upstream's does */
-  resources: { memory: { used: number; limit: number; source: string } | null; pressure: null } | null = {
+  resources: {
+    memory: { used: number; limit: number; source: string } | null;
+    pressure: null;
+    cores?: number;
+    deaths?: Array<{ at: number; requests: string[]; outOfMemory: boolean }>;
+  } | null = {
     memory: { used: 1024 ** 3, limit: 8 * 1024 ** 3, source: 'cgroup2' },
     pressure: null,
   };
+  /**
+  Models whose requests the worker dies of, killed for memory: the request breaks off and `/resources` tells the
+  death (as the service does, machine-learning/immich_ml/deaths.py)
+  */
+  readonly killedFor = new Set<string>();
   /** The models asked for, by task and type, e.g. `clip/visual ViT-B-32__openai` */
   readonly requests: string[] = [];
 
@@ -674,6 +684,15 @@ export class FakeMachineLearning {
       const described: Record<string, unknown> = {};
       for (const [type, { modelName }] of Object.entries(models)) {
         this.requests.push(`${task}/${type} ${modelName}`);
+        const requestId = request.headers['x-immich-request'];
+        if (this.killedFor.has(modelName) && this.resources && typeof requestId === 'string') {
+          this.resources.deaths = [
+            ...(this.resources.deaths ?? []),
+            { at: Date.now() / 1000, requests: [requestId], outOfMemory: true },
+          ];
+          response.socket?.destroy();
+          return;
+        }
         if (type === 'visual') {
           await this.held.get(modelName);
         }
