@@ -1,5 +1,7 @@
 import { expect, test, type BrowserContext } from '@playwright/test';
+import { randomBytes } from 'node:crypto';
 import { access, readFile } from 'node:fs/promises';
+import { gunzipSync, gzipSync } from 'node:zlib';
 import { Api, ImmichServer, TestEnvironment } from 'src/storage-backends.js';
 
 // the log a user sends from the app: a file on the server's disk, listed for the admin with its path, and deleted there
@@ -38,29 +40,39 @@ test.describe('logs sent from the app', () => {
   });
 
   test('keeps the log on the disk, lists it with its path and deletes it', async ({ context, page }) => {
-    // as the app sends it after a crash
-    const sent = await api.json('/app-logs', {
-      method: 'POST',
-      body: { reason: 'crash', device: 'Google Pixel 8 (Android 15)', appVersion: '3.4.2-1', log: 'the last lines' },
-    });
+    // as the app sends it after a crash: compressed, with where it comes from
+    const send = (log: Buffer, fields: Record<string, string>) => {
+      const form = new FormData();
+      for (const [name, value] of Object.entries(fields)) {
+        form.append(name, value);
+      }
+      form.append('log', new Blob([new Uint8Array(log)]), 'immich.log.gz');
+      return api.raw('/app-logs', { method: 'POST', body: form });
+    };
+    const log = gzipSync('the last lines');
+    const sent = await send(log, { reason: 'crash', device: 'Google Pixel 8 (Android 15)', appVersion: '3.4.2-1' });
     expect(sent.status).toBe(204);
-    // too large for the server
-    const tooLarge = await api.json('/app-logs', {
-      method: 'POST',
-      body: { reason: 'manual', log: 'x'.repeat(8 * 1024 * 1024 + 1) },
-    });
-    expect(tooLarge.status).toBe(400);
+    // not compressed, or larger than the server takes
+    const plain = await send(Buffer.from('the last lines'), { reason: 'manual' });
+    expect(plain.status).toBe(400);
+    const tooLarge = await send(randomBytes(4 * 1024 * 1024 + 1), { reason: 'manual' });
+    expect(tooLarge.status).toBe(413);
 
     const { body: logs } =
-      await api.json<Array<{ path: string; userEmail: string; reason: string }>>('/admin/app-logs');
+      await api.json<Array<{ path: string; userEmail: string; reason: string; size: number }>>('/admin/app-logs');
     expect(logs).toHaveLength(1);
     expect(logs[0]).toMatchObject({ userEmail: 'admin@immich.cloud', reason: 'crash' });
     const path = logs[0].path;
     expect(path.startsWith(environment.mediaLocation)).toBe(true);
-    const content = await readFile(path, 'utf8');
+    expect(path.endsWith('-crash.log.gz')).toBe(true);
+    // kept as it was sent, after a header: the file reads as one text, as with zcat
+    const file = await readFile(path);
+    expect(logs[0].size).toBe(file.length);
+    expect(file.subarray(file.length - log.length).equals(log)).toBe(true);
+    const content = gunzipSync(file).toString('utf8');
     expect(content).toContain('User: Admin <admin@immich.cloud>');
     expect(content).toContain('Device: Google Pixel 8 (Android 15)');
-    expect(content).toContain('the last lines');
+    expect(content.endsWith('\n\nthe last lines')).toBe(true);
 
     await signIn(context);
     await page.goto('/admin/server-status');

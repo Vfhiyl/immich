@@ -1,7 +1,19 @@
-import { Body, Controller, Delete, Get, HttpCode, HttpStatus, Param, Post } from '@nestjs/common';
-import { ApiTags } from '@nestjs/swagger';
+import {
+  Body,
+  Controller,
+  Delete,
+  Get,
+  HttpCode,
+  HttpStatus,
+  Param,
+  Post,
+  UploadedFile,
+  UseInterceptors,
+} from '@nestjs/common';
+import { FileInterceptor } from '@nestjs/platform-express';
+import { ApiBody, ApiConsumes, ApiTags } from '@nestjs/swagger';
 import { Endpoint, HistoryBuilder } from 'src/decorators.js';
-import { AppLogCreateDto, AppLogDto } from 'src/dtos/app-log.dto.js';
+import { APP_LOG_FIELD, APP_LOG_MAX_BYTES, AppLogCreateDto, AppLogDto } from 'src/dtos/app-log.dto.js';
 import type { AuthDto } from 'src/dtos/auth.dto.js';
 import { ApiTag } from 'src/enum.js';
 import { Auth, Authenticated } from 'src/middleware/auth.guard.js';
@@ -16,13 +28,24 @@ export class AppLogController {
   @Post('app-logs')
   @HttpCode(HttpStatus.NO_CONTENT)
   @Authenticated()
+  @ApiConsumes('multipart/form-data')
+  @ApiBody({ description: 'The log and where it comes from', type: AppLogCreateDto })
   @Endpoint({
     summary: 'Send the log of the app',
-    description: "The log of the mobile app, for the server's administrators: kept as a file on the server's disk.",
+    description:
+      "The log of the mobile app, compressed with gzip, for the server's administrators: kept as a file on the server's disk, as it was sent.",
     history: new HistoryBuilder().added('v3.4.2').alpha('v3.4.2'),
   })
-  createAppLog(@Auth() auth: AuthDto, @Body() dto: AppLogCreateDto): Promise<void> {
-    return this.service.create(auth, dto);
+  // held in memory (at most APP_LOG_MAX_BYTES): a larger one ends the request with 413
+  @UseInterceptors(
+    FileInterceptor(APP_LOG_FIELD, { limits: { fileSize: APP_LOG_MAX_BYTES, files: 1, fields: 10, fieldSize: 1024 } }),
+  )
+  createAppLog(
+    @Auth() auth: AuthDto,
+    @Body() dto: AppLogCreateDto,
+    @UploadedFile() file: Express.Multer.File | undefined,
+  ): Promise<void> {
+    return this.service.create(auth, dto, file?.buffer);
   }
 
   @Get('admin/app-logs')

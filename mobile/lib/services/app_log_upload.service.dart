@@ -1,7 +1,10 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
+import 'dart:typed_data';
 
 import 'package:device_info_plus/device_info_plus.dart';
+import 'package:http/http.dart' show MultipartFile;
 import 'package:immich_mobile/services/api.service.dart';
 import 'package:immich_mobile/services/immich_logger.service.dart';
 import 'package:logging/logging.dart';
@@ -11,8 +14,8 @@ import 'package:package_info_plus/package_info_plus.dart';
 /// Sends the log of the app to the server, for its administrators: when the user asks (also when the server is hidden
 /// from them, as after a sign-in with a QR code, where they cannot see the log), and by itself after a crash
 class AppLogUploadService {
-  /// The most of the log that is sent (its newest part): the server takes up to 8 MiB of text
-  static const maxBytes = 6 * 1024 * 1024;
+  /// The most that is sent, compressed (the newest part of the log): what the server takes (APP_LOG_MAX_BYTES)
+  static const maxBytes = 4 * 1024 * 1024;
 
   static final _log = Logger('AppLogUpload');
 
@@ -24,15 +27,14 @@ class AppLogUploadService {
   const AppLogUploadService(this._api);
 
   Future<void> send(AppLogReason reason) async {
-    final log = truncate(await ImmichLogger.export(), maxBytes);
+    final text = await ImmichLogger.export();
+    final log = await Isolate.run(() => compress(text, maxBytes));
     final package = await PackageInfo.fromPlatform();
     await _api.serverInfoApi.createAppLog(
-      AppLogCreateDto(
-        reason: reason,
-        device: Optional.present(await _device()),
-        appVersion: Optional.present(package.version),
-        log: log,
-      ),
+      MultipartFile.fromBytes('log', log, filename: 'immich.log.gz'),
+      reason,
+      device: await _device(),
+      appVersion: package.version,
     );
   }
 
@@ -46,6 +48,21 @@ class AppLogUploadService {
       await send(AppLogReason.crash);
     } catch (error, stack) {
       _log.warning('Could not send the log after a crash', error, stack);
+    }
+  }
+
+  /// [log] compressed with gzip, within [maxBytes]: the whole of it as a rule (a log compresses to about a tenth),
+  /// else its newest part
+  static Uint8List compress(String log, int maxBytes) {
+    var text = log;
+    while (true) {
+      final compressed = Uint8List.fromList(gzip.encode(utf8.encode(text)));
+      if (compressed.length <= maxBytes) {
+        return compressed;
+      }
+      // as much of the text as would fit at the ratio it compressed at, with a margin
+      final textBytes = utf8.encode(text).length;
+      text = truncate(text, (textBytes * maxBytes / compressed.length * 0.9).floor());
     }
   }
 

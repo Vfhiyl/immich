@@ -1,7 +1,10 @@
 import { BadRequestException, Injectable } from '@nestjs/common';
 import { join } from 'node:path';
+import { Readable, Writable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
+import { createGunzip, gzipSync } from 'node:zlib';
 import { StorageCore } from 'src/cores/storage.core.js';
-import { AppLogCreateDto, AppLogDto } from 'src/dtos/app-log.dto.js';
+import { APP_LOG_MAX_DECOMPRESSED_BYTES, AppLogCreateDto, AppLogDto } from 'src/dtos/app-log.dto.js';
 import { AuthDto } from 'src/dtos/auth.dto.js';
 import { BaseService } from 'src/services/base.service.js';
 
@@ -19,7 +22,16 @@ administration lists (with where it is) and deletes; they are not shown in the w
 */
 @Injectable()
 export class AppLogService extends BaseService {
-  async create(auth: AuthDto, { reason, device, appVersion, log }: AppLogCreateDto): Promise<void> {
+  /**
+  Keeps the log as it was sent (gzip), after a header of its own: a file may be a series of gzip members (RFC 1952,
+  2.2), which `zcat` reads as one text
+  */
+  async create(auth: AuthDto, { reason, device, appVersion }: AppLogCreateDto, log?: Buffer): Promise<void> {
+    if (!log) {
+      throw new BadRequestException('No log');
+    }
+    await this.checkLog(log);
+
     const now = new Date();
     const header = [
       `User: ${auth.user.name} <${auth.user.email}> (${auth.user.id})`,
@@ -29,9 +41,9 @@ export class AppLogService extends BaseService {
       '',
       '',
     ].join('\n');
-    const content = Buffer.from(header + log, 'utf8');
+    const content = Buffer.concat([gzipSync(header), log]);
     const folder = join(getAppLogFolder(), auth.user.id);
-    const path = join(folder, `${now.toISOString().replaceAll(':', '-')}-${reason}.log`);
+    const path = join(folder, `${now.toISOString().replaceAll(':', '-')}-${reason}.log.gz`);
     this.storageRepository.mkdirSync(folder);
     await this.storageRepository.createFile(path, content);
     await this.appLogRepository.create({
@@ -44,6 +56,24 @@ export class AppLogService extends BaseService {
     });
     this.logger.log(`${auth.user.email} sent a log of the app (${reason}, ${content.length} bytes): ${path}`);
     await this.removeExpired(now);
+  }
+
+  /** That the log is gzip as a whole, and not more than APP_LOG_MAX_DECOMPRESSED_BYTES decompressed (read as a stream) */
+  private async checkLog(log: Buffer) {
+    let decompressed = 0;
+    const count = new Writable({
+      write(chunk: Buffer, _encoding, callback) {
+        decompressed += chunk.length;
+        callback(decompressed > APP_LOG_MAX_DECOMPRESSED_BYTES ? new Error('too large') : null);
+      },
+    });
+    try {
+      await pipeline(Readable.from([log]), createGunzip(), count);
+    } catch {
+      throw new BadRequestException(
+        decompressed > APP_LOG_MAX_DECOMPRESSED_BYTES ? 'The log is too large' : 'The log is not gzip',
+      );
+    }
   }
 
   async getAll(): Promise<AppLogDto[]> {
