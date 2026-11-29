@@ -45,7 +45,8 @@ export class ServerController {
   @Authenticated({ permission: Permission.ServerApkLinks })
   @Endpoint({
     summary: 'Get APK links',
-    description: 'Retrieve links to the APKs for the current server version.',
+    description:
+      "Retrieve where to download the app for the current server version: the page of the releases of this build's app.",
     history: new HistoryBuilder().added('v1').beta('v1').stable('v2'),
   })
   getApkLinks(): ServerApkLinksDto {

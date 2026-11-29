@@ -321,3 +321,38 @@ export const libraryTableClasses = {
   column5: 'w-1/12',
   column6: 'w-1/12 flex justify-end',
 };
+
+/** Where the Android app of this build is released (GitHub Releases), signed with its own key */
+export const appRepository = 'https://github.com/Vfhiyl/immich';
+export const appReleasesUrl = `${appRepository}/releases`;
+
+/**
+The link that adds the app to Obtainium, which then follows the releases of the app's repository by itself: the
+newest release with an APK of the app (the repository's other releases have none), its version taken from the tag
+(`app-3.4.2-1` → `3.4.2-1`, the app's version name)
+*/
+export const getObtainiumLink = () => {
+  const app = {
+    id: 'app.alextran.immich',
+    url: appRepository,
+    author: 'Immich',
+    name: 'Immich',
+    preferredApkIndex: 0,
+    additionalSettings: JSON.stringify({
+      includePrereleases: false,
+      fallbackToOlderReleases: true,
+      filterReleaseTitlesByRegEx: '',
+      filterReleaseNotesByRegEx: '',
+      verifyLatestTag: false,
+      apkFilterRegEx: String.raw`immich-\d+\.\d+\.\d+-\d+-android-arm64\.apk$`,
+      invertAPKFilter: false,
+      autoApkFilterByArch: false,
+      versionExtractionRegEx: String.raw`\d+\.\d+\.\d+-\d+`,
+      matchGroupToUse: '',
+      versionDetection: true,
+      trackOnly: false,
+    }),
+    overrideSource: null,
+  };
+  return `https://apps.obtainium.imranr.dev/redirect?r=obtainium://app/${encodeURIComponent(JSON.stringify(app))}`;
+};

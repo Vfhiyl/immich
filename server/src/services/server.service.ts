@@ -1,5 +1,5 @@
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
-import { serverVersion } from 'src/constants.js';
+import { APP_RELEASES_URL, serverVersion } from 'src/constants.js';
 import { StorageCore } from 'src/cores/storage.core.js';
 import { OnEvent } from 'src/decorators.js';
 import { LicenseKeyDto, LicenseResponseDto } from 'src/dtos/license.dto.js';
@@ -56,12 +56,13 @@ export class ServerService extends BaseService {
   }
 
   getApkLinks(): ServerApkLinksDto {
-    const baseUrl = `https://github.com/immich-app/immich/releases/download/v${serverVersion.toString()}`;
+    // the app of this build is released by its own repository, for arm64 only, its tags named after the server's
+    // version and a number of its own (app-3.4.2-1): the page of its releases, for each variant
     return {
-      arm64v8a: `${baseUrl}/app-arm64-v8a-release.apk`,
-      armeabiv7a: `${baseUrl}/app-armeabi-v7a-release.apk`,
-      universal: `${baseUrl}/app-release.apk`,
-      x86_64: `${baseUrl}/app-x86_64-release.apk`,
+      arm64v8a: APP_RELEASES_URL,
+      armeabiv7a: APP_RELEASES_URL,
+      universal: APP_RELEASES_URL,
+      x86_64: APP_RELEASES_URL,
     };
   }
 

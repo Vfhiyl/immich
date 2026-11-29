@@ -13,6 +13,9 @@ import {
 
 export const IMMICH_SERVER_START = 'Immich Server is listening';
 
+/** Where the Android app of this build is released (GitHub Releases), signed with its own key */
+export const APP_RELEASES_URL = 'https://github.com/Vfhiyl/immich/releases';
+
 export const ErrorMessages = {
   InconsistentMediaLocation:
     'Detected an inconsistent media location. For more information, see https://docs.immich.app/errors#inconsistent-media-location',
