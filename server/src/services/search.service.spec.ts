@@ -337,7 +337,21 @@ describe(SearchService.name, () => {
           userIds: [authStub.user1.user.id],
           viewingUserId: authStub.user1.user.id,
           visibility: 'not-locked',
+          // the photos the text is about, not all of them
+          cutOff: true,
         },
+      );
+    });
+
+    it('should show the nearest photos of a photo, not cut off as a text is', async () => {
+      mocks.search.getEmbedding.mockResolvedValue({ embedding: '[1, 2, 3]' } as never);
+      mocks.access.asset.checkOwnerAccess.mockResolvedValue(new Set(['asset-1']));
+
+      await sut.searchSmart(authStub.user1, { size: 100, queryAssetId: 'asset-1' });
+
+      expect(mocks.search.searchSmart).toHaveBeenCalledWith(
+        { page: 1, size: 100 },
+        expect.objectContaining({ embedding: '[1, 2, 3]', cutOff: false }),
       );
     });
 

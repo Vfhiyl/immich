@@ -7,6 +7,8 @@ Immich uses Postgres as its search database for both metadata and contextual CLI
 
 Contextual CLIP search is powered by the [VectorChord](https://github.com/tensorchord/VectorChord) extension, utilizing machine learning models like [CLIP](https://openai.com/research/clip) to provide relevant search results. This allows for freeform searches without requiring specific keywords in the image or video metadata.
 
+A search by text shows the photos that stand out for it: those whose similarity to the query is well above that of most of the library (three standard deviations above its mean over a sample), and at least the 20 nearest, rather than the whole library in order. Which similarity makes a photo relevant shifts from one query, language and model to another; this rule, on the scores of each query itself, was measured to fit the default model and SigLIP2, in English and Chinese, best of the rules tried. Searching by a photo still shows its nearest photos, page after page.
+
 ## Advanced Search Filters
 
 In addition, Immich offers advanced search functionality, allowing you to find specific content using customizable search filters. These filters include location, one or more faces, specific albums, and more. You can try out the search filters on the [Demo site](https://demo.immich.app).

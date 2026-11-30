@@ -2,7 +2,7 @@ import { Kysely, sql } from 'kysely';
 import { AssetVisibility, VectorIndex } from 'src/enum.js';
 import { setVectorSearch } from 'src/repositories/database.repository.js';
 import { LoggingRepository } from 'src/repositories/logging.repository.js';
-import { SearchRepository } from 'src/repositories/search.repository.js';
+import { SMART_SEARCH_CUTOFF, SearchRepository } from 'src/repositories/search.repository.js';
 import { DB } from 'src/schema/index.js';
 import { BaseService } from 'src/services/base.service.js';
 import { newMediumService } from 'test/medium.factory.js';
@@ -21,7 +21,7 @@ const embedding = (seed: number) => {
 };
 
 /** A library of `photos` photos with embeddings, made in bulk from one (as the reporter's, 4,426) */
-const setup = async (photos: number) => {
+const setup = async (photos: number, embeddingOf: (index: number) => string = (index) => embedding(index + 1)) => {
   const db: Kysely<DB> = await getTestKyselyDB();
   const { ctx } = newMediumService(BaseService, { database: db, real: [], mock: [LoggingRepository] });
   const { user } = await ctx.newUser();
@@ -54,9 +54,7 @@ const setup = async (photos: number) => {
     await db
       .insertInto('smart_search')
       .values(
-        ids
-          .slice(start, start + 1000)
-          .map(({ id }, index) => ({ assetId: id, embedding: embedding(start + index + 1) })),
+        ids.slice(start, start + 1000).map(({ id }, index) => ({ assetId: id, embedding: embeddingOf(start + index) })),
       )
       .execute();
   }
@@ -76,6 +74,21 @@ const nearest = async (db: Kysely<DB>, { preferIndex = true } = {}) => {
     select "assetId" from smart_search order by embedding <=> ${embedding(9999)}::vector limit 250
   `.execute(db);
 };
+
+// a query, and 30 photos about it among 2,000 that are not (random directions: about as far as any)
+const QUERY = 424_242;
+const near = (seed: number) => {
+  const query = JSON.parse(embedding(QUERY)) as number[];
+  const noise = JSON.parse(embedding(seed)) as number[];
+  const mixed = query.map((value, index) => value + 0.8 * noise[index]);
+  const norm = Math.hypot(...mixed);
+  return `[${mixed.map((value) => value / norm).join(',')}]`;
+};
+const search = (sut: SearchRepository, userId: string, query: string, cutOff: boolean) =>
+  sut.searchSmart(
+    { page: 1, size: 250 },
+    { userIds: [userId], embedding: query, visibility: AssetVisibility.Timeline, withExif: true, cutOff },
+  );
 
 describe('searches by vector', () => {
   it('should get all the rows a search asks for, not those the vector index gives at once', async () => {
@@ -118,4 +131,30 @@ describe('smart search', () => {
     expect(page.items).toHaveLength(250);
     expect(page.hasNextPage).toBe(true);
   }, 180_000);
+
+  describe('cut off for a search by text', () => {
+    it('should show the photos far more similar than most, and no page after them', async () => {
+      const { user, sut } = await setup(2030, (index) => (index < 30 ? near(index + 1) : embedding(index + 1000)));
+
+      const page = await search(sut, user.id, embedding(QUERY), true);
+
+      expect(page.items.length).toBeGreaterThanOrEqual(30);
+      expect(page.items.length).toBeLessThan(60);
+      expect(page.hasNextPage).toBe(false);
+
+      // a photo searches for its nearest, as many as there are
+      const byPhoto = await search(sut, user.id, embedding(QUERY), false);
+      expect(byPhoto.items).toHaveLength(250);
+      expect(byPhoto.hasNextPage).toBe(true);
+    }, 180_000);
+
+    it('should still show the nearest few of a text no photo is about', async () => {
+      const { user, sut } = await setup(2000, (index) => embedding(index + 1000));
+
+      const page = await search(sut, user.id, embedding(QUERY), true);
+
+      expect(page.items).toHaveLength(SMART_SEARCH_CUTOFF.minimum);
+      expect(page.hasNextPage).toBe(false);
+    }, 180_000);
+  });
 });

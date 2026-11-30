@@ -192,6 +192,8 @@ export class SearchService extends BaseService {
         viewingUserId: auth.user.id,
         embedding,
         visibility: dto.visibility ?? (auth.session?.hasElevatedPermission ? undefined : 'not-locked'),
+        // the photos a text is about, not all of them in order (searching by a photo shows its nearest, as it did)
+        cutOff: !!dto.query,
       },
     );
 
@@ -293,7 +295,7 @@ export class SearchService extends BaseService {
     // no cursor until a rank-aware pagination strategy for smart search is decided
     const { items } = await this.searchRepository.searchSmartV3(
       { take: dto.size },
-      { filter, withExif: dto.withExif, embedding },
+      { filter, withExif: dto.withExif, embedding, cutOff: !!dto.query },
       scope,
     );
 

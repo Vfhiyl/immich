@@ -1,5 +1,12 @@
 import { Injectable } from '@nestjs/common';
-import { sql, type Kysely, type OrderByDirection, type Selectable, type ShallowDehydrateObject } from 'kysely';
+import {
+  sql,
+  type Kysely,
+  type OrderByDirection,
+  type SelectQueryBuilder,
+  type Selectable,
+  type ShallowDehydrateObject,
+} from 'kysely';
 import { InjectKysely } from 'nestjs-kysely';
 import z from 'zod';
 import { columns } from 'src/database.js';
@@ -161,7 +168,12 @@ export type SmartSearchOptions = SearchDateOptions &
   SearchUserIdOptions &
   SearchPeopleOptions &
   SearchTagOptions &
-  SearchOcrOptions & { visibility?: AssetVisibility | 'not-locked'; viewingUserId?: string };
+  SearchOcrOptions & {
+    visibility?: AssetVisibility | 'not-locked';
+    viewingUserId?: string;
+    /** Only the photos far more similar than most (a query by text, see SMART_SEARCH_CUTOFF) */
+    cutOff?: boolean;
+  };
 
 export type LargeAssetSearchOptions = AssetSearchOptions & { minFileSize?: number };
 
@@ -207,6 +219,51 @@ export interface GetCameraLensModelsOptions {
   make?: string;
   model?: string;
 }
+
+/**
+How many photos a search by text shows: those whose similarity to the query is SMART_SEARCH_CUTOFF.deviations standard
+deviations above its mean over a sample of the library (most photos have nothing to do with a query, and the ones
+that do stand out of them), and at least SMART_SEARCH_CUTOFF.minimum. A rule on the scores of each query itself:
+which similarity makes a photo relevant shifts from query to query, language and model, while this did not. Measured
+(misc/measure/search-cutoff.py, COCO val2017, 80 kinds of objects in English and Chinese): 3 is best by F1 for
+ViT-B-32 and SigLIP2, in both languages, on 1,000 and 5,000 photos; an absolute floor added nothing
+(cos-design/research/smart-search-cutoff.md)
+*/
+export const SMART_SEARCH_CUTOFF = { deviations: 3, minimum: 20, sample: 2000 };
+
+/**
+The largest distance (cosine, as `<=>`) a search by text with `embedding` shows (see SMART_SEARCH_CUTOFF), within the
+transaction `trx` of the search. `nearest` is the search (its filters) joined with smart_search, for the minimum. The
+sample is the same for each page (REPEATABLE), so the pages of a search agree
+*/
+const getSmartSearchCutOff = async (
+  trx: Kysely<DB>,
+  embedding: string,
+  nearest: SelectQueryBuilder<DB, 'asset' | 'smart_search', object>,
+) => {
+  const { sample, deviations, minimum } = SMART_SEARCH_CUTOFF;
+  const { rows } = await sql<{ mean: number | null; deviation: number | null }>`
+    with sampled as (
+      select embedding <=> ${embedding} as distance
+      from smart_search tablesample system (
+        least(100, 100.0 * ${sample * 2} / greatest(1, (select reltuples from pg_class where oid = 'smart_search'::regclass)))
+      ) repeatable (0)
+      limit ${sample}
+    )
+    select avg(distance) as mean, stddev_pop(distance) as deviation from sampled
+  `.execute(trx);
+  const [{ mean, deviation }] = rows;
+  const closest = await nearest
+    .select(sql<number>`smart_search.embedding <=> ${embedding}`.as('distance'))
+    .orderBy(sql`smart_search.embedding <=> ${embedding}`)
+    .limit(minimum)
+    .execute();
+  const floor = closest.at(-1)?.distance;
+  if (mean === null || deviation === null || floor === undefined) {
+    return;
+  }
+  return Math.max(Number(mean) - deviations * Number(deviation), Number(floor));
+};
 
 @Injectable()
 export class SearchRepository {
@@ -324,9 +381,19 @@ export class SearchRepository {
 
     return this.db.transaction().execute(async (trx) => {
       await setVectorSearch(trx, VectorIndex.Clip, pagination.page * pagination.size + 1, { exact: true });
+      const maxDistance = options.cutOff
+        ? await getSmartSearchCutOff(
+            trx,
+            options.embedding,
+            searchAssetBuilderLegacy(trx, options).innerJoin('smart_search', 'asset.id', 'smart_search.assetId'),
+          )
+        : undefined;
       const items = await searchAssetBuilderLegacy(trx, options)
         .select(columns.searchAsset)
         .innerJoin('smart_search', 'asset.id', 'smart_search.assetId')
+        .$if(maxDistance !== undefined, (qb) =>
+          qb.where(sql<number>`smart_search.embedding <=> ${options.embedding}`, '<=', maxDistance!),
+        )
         .orderBy(sql`smart_search.embedding <=> ${options.embedding}`)
         .orderBy('asset.id', 'asc')
         .limit(pagination.size + 1)
@@ -568,14 +635,24 @@ export class SearchRepository {
   @GenerateSql(...searchSmartV3Examples)
   searchSmartV3(
     pagination: PaginationOptions,
-    options: Omit<AssetSearchBuilderV3Options, 'order'> & { embedding: string },
+    options: Omit<AssetSearchBuilderV3Options, 'order'> & { embedding: string; cutOff?: boolean },
     scope: AssetSearchScope,
   ) {
     return this.db.transaction().execute(async (trx) => {
       await setVectorSearch(trx, VectorIndex.Clip, (pagination.skip ?? 0) + pagination.take + 1, { exact: true });
+      const maxDistance = options.cutOff
+        ? await getSmartSearchCutOff(
+            trx,
+            options.embedding,
+            searchAssetBuilder(trx, options, scope).innerJoin('smart_search', 'asset.id', 'smart_search.assetId'),
+          )
+        : undefined;
       const items = await searchAssetBuilder(trx, options, scope)
         .select(columns.searchAsset)
         .innerJoin('smart_search', 'asset.id', 'smart_search.assetId')
+        .$if(maxDistance !== undefined, (qb) =>
+          qb.where(sql<number>`smart_search.embedding <=> ${options.embedding}`, '<=', maxDistance!),
+        )
         .orderBy(sql`smart_search.embedding <=> ${options.embedding}`)
         .orderBy('asset.id', 'asc')
         .limit(pagination.take + 1)
