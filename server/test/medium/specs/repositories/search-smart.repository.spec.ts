@@ -148,6 +148,41 @@ describe('smart search', () => {
       expect(byPhoto.hasNextPage).toBe(true);
     }, 180_000);
 
+    it('should show the same photos page by page as at once, whatever the size of a page', async () => {
+      const { user, sut } = await setup(2030, (index) => (index < 30 ? near(index + 1) : embedding(index + 1000)));
+      const byPage = async (size: number) => {
+        const ids: string[] = [];
+        for (let page = 1; ; page++) {
+          const result = await sut.searchSmart(
+            { page, size },
+            { userIds: [user.id], embedding: embedding(QUERY), visibility: AssetVisibility.Timeline, cutOff: true },
+          );
+          ids.push(...result.items.map(({ id }) => id));
+          if (!result.hasNextPage) {
+            return ids;
+          }
+        }
+      };
+
+      const atOnce = await byPage(250);
+      expect(await byPage(10)).toEqual(atOnce);
+      expect(await byPage(7)).toEqual(atOnce);
+      expect(new Set(atOnce).size).toBe(atOnce.length);
+    }, 180_000);
+
+    it('should take the spread of a large library from a random sample of it', async () => {
+      const { user, sut } = await setup(2030, (index) => (index < 30 ? near(index + 1) : embedding(index + 1000)));
+      const sample = SMART_SEARCH_CUTOFF.sample;
+      SMART_SEARCH_CUTOFF.sample = 300;
+      try {
+        const page = await search(sut, user.id, embedding(QUERY), true);
+        expect(page.items.length).toBeGreaterThanOrEqual(30);
+        expect(page.items.length).toBeLessThan(60);
+      } finally {
+        SMART_SEARCH_CUTOFF.sample = sample;
+      }
+    }, 180_000);
+
     it('should still show the nearest few of a text no photo is about', async () => {
       const { user, sut } = await setup(2000, (index) => embedding(index + 1000));
 

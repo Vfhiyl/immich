@@ -65,8 +65,10 @@ Settings, for the transaction `trx` (SET LOCAL), of a search by the vector `inde
 OFFSET), so that it gets them all, in order, whatever the planner does. VectorChord: its probes. pgvector: its HNSW
 index gives at most hnsw.ef_search rows (40 by default) and the filters of the query are applied after, so a page
 came short and was taken for the last (a library of 4,426 photos searched gave 40-43); from 0.8.0 the index is
-scanned on until the query has its rows, in order (strict_order, https://github.com/pgvector/pgvector#iterative-index-scans),
-with a list of candidates as long as the rows (100-1000, the range pgvector allows up to); before 0.8.0, which cannot,
+scanned on until the query has its rows (https://github.com/pgvector/pgvector#iterative-index-scans), with a list of
+candidates as long as the rows (100-1000, the range pgvector allows up to). In relaxed order, which recalls more than
+strict (which missed rows within a distance filter): the queries put the rows in order outside the scan, and filter
+by distance there too (see searchNearest); before 0.8.0, which cannot,
 an `exact` search (smart search, which a person pages through) does not use the index: every vector is compared,
 slower on a large library
 */
@@ -90,7 +92,7 @@ export const setVectorSearch = async (
         .catch(() => false);
       const candidates = Math.min(Math.max(rows, 100), 1000);
       if (await pgvectorScansOn) {
-        await sql`set local hnsw.iterative_scan = strict_order`.execute(trx);
+        await sql`set local hnsw.iterative_scan = relaxed_order`.execute(trx);
         await sql`set local hnsw.ef_search = ${sql.lit(candidates)}`.execute(trx);
         return;
       }

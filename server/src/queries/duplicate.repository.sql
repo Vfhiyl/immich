@@ -181,6 +181,8 @@ from
   "cte"
 where
   "cte"."distance" <= $6
+order by
+  cte.distance + 0
 commit
 
 -- DuplicateRepository.merge

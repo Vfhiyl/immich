@@ -59,7 +59,7 @@ const settingsOf = async (extension: string, version: string, rows: number, opti
 describe('settings of a search by vector', () => {
   it('should scan the index of pgvector 0.8 on until the search has its rows, with as many candidates', async () => {
     await expect(settingsOf('pgvector', '0.8.1', 251)).resolves.toEqual([
-      'set local hnsw.iterative_scan = strict_order',
+      'set local hnsw.iterative_scan = relaxed_order',
       'set local hnsw.ef_search = 251',
     ]);
     // 100 to 1000

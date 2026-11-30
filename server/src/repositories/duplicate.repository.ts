@@ -216,6 +216,8 @@ export class DuplicateRepository {
         .selectFrom('cte')
         .selectAll()
         .where('cte.distance', '<=', maxDistance as number)
+        // nearest first: the index may give them slightly out of order (relaxed, see setVectorSearch)
+        .orderBy(sql`cte.distance + 0`)
         .execute();
     });
   }

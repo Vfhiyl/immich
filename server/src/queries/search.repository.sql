@@ -196,52 +196,64 @@ limit
 begin
 set
   local enable_indexscan = off
+with
+  "nearest" as materialized (
+    select
+      "asset"."id",
+      "asset"."updateId",
+      "asset"."createdAt",
+      "asset"."updatedAt",
+      "asset"."deletedAt",
+      "asset"."status",
+      "asset"."checksum",
+      "asset"."checksumAlgorithm",
+      "asset"."duplicateId",
+      "asset"."duration",
+      "asset"."fileCreatedAt",
+      "asset"."fileModifiedAt",
+      "asset"."isExternal",
+      "asset"."isFavorite",
+      "asset"."isOffline",
+      "asset"."isEdited",
+      "asset"."visibility",
+      "asset"."libraryId",
+      "asset"."livePhotoVideoId",
+      "asset"."localDateTime",
+      "asset"."originalFileName",
+      "asset"."originalPath",
+      "asset"."ownerId",
+      "asset"."stackId",
+      "asset"."thumbhash",
+      "asset"."type",
+      "asset"."width",
+      "asset"."height",
+      smart_search.embedding <=> $1 as "distance"
+    from
+      "asset"
+      inner join "asset_exif" on "asset"."id" = "asset_exif"."assetId"
+      inner join "smart_search" on "asset"."id" = "smart_search"."assetId"
+    where
+      "asset"."fileCreatedAt" >= $2
+      and "asset_exif"."lensModel" = $3
+      and "asset"."ownerId" = any ($4::uuid[])
+      and "asset"."isFavorite" = $5
+      and "asset"."deletedAt" is null
+    order by
+      smart_search.embedding <=> $6
+    limit
+      $7
+  )
 select
-  "asset"."id",
-  "asset"."updateId",
-  "asset"."createdAt",
-  "asset"."updatedAt",
-  "asset"."deletedAt",
-  "asset"."status",
-  "asset"."checksum",
-  "asset"."checksumAlgorithm",
-  "asset"."duplicateId",
-  "asset"."duration",
-  "asset"."fileCreatedAt",
-  "asset"."fileModifiedAt",
-  "asset"."isExternal",
-  "asset"."isFavorite",
-  "asset"."isOffline",
-  "asset"."isEdited",
-  "asset"."visibility",
-  "asset"."libraryId",
-  "asset"."livePhotoVideoId",
-  "asset"."localDateTime",
-  "asset"."originalFileName",
-  "asset"."originalPath",
-  "asset"."ownerId",
-  "asset"."stackId",
-  "asset"."thumbhash",
-  "asset"."type",
-  "asset"."width",
-  "asset"."height"
+  *
 from
-  "asset"
-  inner join "asset_exif" on "asset"."id" = "asset_exif"."assetId"
-  inner join "smart_search" on "asset"."id" = "smart_search"."assetId"
-where
-  "asset"."fileCreatedAt" >= $1
-  and "asset_exif"."lensModel" = $2
-  and "asset"."ownerId" = any ($3::uuid[])
-  and "asset"."isFavorite" = $4
-  and "asset"."deletedAt" is null
+  "nearest"
 order by
-  smart_search.embedding <=> $5,
-  "asset"."id" asc
+  distance + 0,
+  id
 limit
-  $6
+  $8
 offset
-  $7
+  $9
 commit
 
 -- SearchRepository.getEmbedding
@@ -287,6 +299,8 @@ from
   "cte"
 where
   "cte"."distance" <= $4
+order by
+  cte.distance + 0
 rollback
 
 -- SearchRepository.searchPlaces
@@ -1815,162 +1829,198 @@ limit
 begin
 set
   local enable_indexscan = off
+with
+  "nearest" as materialized (
+    select
+      "asset"."id",
+      "asset"."updateId",
+      "asset"."createdAt",
+      "asset"."updatedAt",
+      "asset"."deletedAt",
+      "asset"."status",
+      "asset"."checksum",
+      "asset"."checksumAlgorithm",
+      "asset"."duplicateId",
+      "asset"."duration",
+      "asset"."fileCreatedAt",
+      "asset"."fileModifiedAt",
+      "asset"."isExternal",
+      "asset"."isFavorite",
+      "asset"."isOffline",
+      "asset"."isEdited",
+      "asset"."visibility",
+      "asset"."libraryId",
+      "asset"."livePhotoVideoId",
+      "asset"."localDateTime",
+      "asset"."originalFileName",
+      "asset"."originalPath",
+      "asset"."ownerId",
+      "asset"."stackId",
+      "asset"."thumbhash",
+      "asset"."type",
+      "asset"."width",
+      "asset"."height",
+      smart_search.embedding <=> $1 as "distance"
+    from
+      "asset"
+      left join "asset_exif" on "asset"."id" = "asset_exif"."assetId"
+      inner join "smart_search" on "asset"."id" = "smart_search"."assetId"
+    where
+      "asset"."ownerId" = any ($2::uuid[])
+      and (
+        "asset"."visibility" != $3
+        or "asset"."ownerId" = $4
+      )
+      and true
+    order by
+      smart_search.embedding <=> $5
+    limit
+      $6
+  )
 select
-  "asset"."id",
-  "asset"."updateId",
-  "asset"."createdAt",
-  "asset"."updatedAt",
-  "asset"."deletedAt",
-  "asset"."status",
-  "asset"."checksum",
-  "asset"."checksumAlgorithm",
-  "asset"."duplicateId",
-  "asset"."duration",
-  "asset"."fileCreatedAt",
-  "asset"."fileModifiedAt",
-  "asset"."isExternal",
-  "asset"."isFavorite",
-  "asset"."isOffline",
-  "asset"."isEdited",
-  "asset"."visibility",
-  "asset"."libraryId",
-  "asset"."livePhotoVideoId",
-  "asset"."localDateTime",
-  "asset"."originalFileName",
-  "asset"."originalPath",
-  "asset"."ownerId",
-  "asset"."stackId",
-  "asset"."thumbhash",
-  "asset"."type",
-  "asset"."width",
-  "asset"."height"
+  *
 from
-  "asset"
-  left join "asset_exif" on "asset"."id" = "asset_exif"."assetId"
-  inner join "smart_search" on "asset"."id" = "smart_search"."assetId"
-where
-  "asset"."ownerId" = any ($1::uuid[])
-  and (
-    "asset"."visibility" != $2
-    or "asset"."ownerId" = $3
-  )
-  and true
+  "nearest"
 order by
-  smart_search.embedding <=> $4,
-  "asset"."id" asc
-limit
-  $5
-offset
-  $6
-commit
-
--- SearchRepository.searchSmartV3 (with-filter)
-begin
-set
-  local enable_indexscan = off
-select
-  "asset"."id",
-  "asset"."updateId",
-  "asset"."createdAt",
-  "asset"."updatedAt",
-  "asset"."deletedAt",
-  "asset"."status",
-  "asset"."checksum",
-  "asset"."checksumAlgorithm",
-  "asset"."duplicateId",
-  "asset"."duration",
-  "asset"."fileCreatedAt",
-  "asset"."fileModifiedAt",
-  "asset"."isExternal",
-  "asset"."isFavorite",
-  "asset"."isOffline",
-  "asset"."isEdited",
-  "asset"."visibility",
-  "asset"."libraryId",
-  "asset"."livePhotoVideoId",
-  "asset"."localDateTime",
-  "asset"."originalFileName",
-  "asset"."originalPath",
-  "asset"."ownerId",
-  "asset"."stackId",
-  "asset"."thumbhash",
-  "asset"."type",
-  "asset"."width",
-  "asset"."height"
-from
-  "asset"
-  left join "asset_exif" on "asset"."id" = "asset_exif"."assetId"
-  inner join "smart_search" on "asset"."id" = "smart_search"."assetId"
-where
-  "asset"."ownerId" = any ($1::uuid[])
-  and (
-    "asset"."visibility" != $2
-    or "asset"."ownerId" = $3
-  )
-  and (
-    "asset"."fileCreatedAt" < $4
-    and "asset"."fileCreatedAt" >= $5
-  )
-order by
-  smart_search.embedding <=> $6,
-  "asset"."id" asc
+  distance + 0,
+  id
 limit
   $7
 offset
   $8
 commit
 
+-- SearchRepository.searchSmartV3 (with-filter)
+begin
+set
+  local enable_indexscan = off
+with
+  "nearest" as materialized (
+    select
+      "asset"."id",
+      "asset"."updateId",
+      "asset"."createdAt",
+      "asset"."updatedAt",
+      "asset"."deletedAt",
+      "asset"."status",
+      "asset"."checksum",
+      "asset"."checksumAlgorithm",
+      "asset"."duplicateId",
+      "asset"."duration",
+      "asset"."fileCreatedAt",
+      "asset"."fileModifiedAt",
+      "asset"."isExternal",
+      "asset"."isFavorite",
+      "asset"."isOffline",
+      "asset"."isEdited",
+      "asset"."visibility",
+      "asset"."libraryId",
+      "asset"."livePhotoVideoId",
+      "asset"."localDateTime",
+      "asset"."originalFileName",
+      "asset"."originalPath",
+      "asset"."ownerId",
+      "asset"."stackId",
+      "asset"."thumbhash",
+      "asset"."type",
+      "asset"."width",
+      "asset"."height",
+      smart_search.embedding <=> $1 as "distance"
+    from
+      "asset"
+      left join "asset_exif" on "asset"."id" = "asset_exif"."assetId"
+      inner join "smart_search" on "asset"."id" = "smart_search"."assetId"
+    where
+      "asset"."ownerId" = any ($2::uuid[])
+      and (
+        "asset"."visibility" != $3
+        or "asset"."ownerId" = $4
+      )
+      and (
+        "asset"."fileCreatedAt" < $5
+        and "asset"."fileCreatedAt" >= $6
+      )
+    order by
+      smart_search.embedding <=> $7
+    limit
+      $8
+  )
+select
+  *
+from
+  "nearest"
+order by
+  distance + 0,
+  id
+limit
+  $9
+offset
+  $10
+commit
+
 -- SearchRepository.searchSmartV3 (cursor-offset)
 begin
 set
   local enable_indexscan = off
-select
-  "asset"."id",
-  "asset"."updateId",
-  "asset"."createdAt",
-  "asset"."updatedAt",
-  "asset"."deletedAt",
-  "asset"."status",
-  "asset"."checksum",
-  "asset"."checksumAlgorithm",
-  "asset"."duplicateId",
-  "asset"."duration",
-  "asset"."fileCreatedAt",
-  "asset"."fileModifiedAt",
-  "asset"."isExternal",
-  "asset"."isFavorite",
-  "asset"."isOffline",
-  "asset"."isEdited",
-  "asset"."visibility",
-  "asset"."libraryId",
-  "asset"."livePhotoVideoId",
-  "asset"."localDateTime",
-  "asset"."originalFileName",
-  "asset"."originalPath",
-  "asset"."ownerId",
-  "asset"."stackId",
-  "asset"."thumbhash",
-  "asset"."type",
-  "asset"."width",
-  "asset"."height"
-from
-  "asset"
-  left join "asset_exif" on "asset"."id" = "asset_exif"."assetId"
-  inner join "smart_search" on "asset"."id" = "smart_search"."assetId"
-where
-  "asset"."ownerId" = any ($1::uuid[])
-  and (
-    "asset"."visibility" != $2
-    or "asset"."ownerId" = $3
+with
+  "nearest" as materialized (
+    select
+      "asset"."id",
+      "asset"."updateId",
+      "asset"."createdAt",
+      "asset"."updatedAt",
+      "asset"."deletedAt",
+      "asset"."status",
+      "asset"."checksum",
+      "asset"."checksumAlgorithm",
+      "asset"."duplicateId",
+      "asset"."duration",
+      "asset"."fileCreatedAt",
+      "asset"."fileModifiedAt",
+      "asset"."isExternal",
+      "asset"."isFavorite",
+      "asset"."isOffline",
+      "asset"."isEdited",
+      "asset"."visibility",
+      "asset"."libraryId",
+      "asset"."livePhotoVideoId",
+      "asset"."localDateTime",
+      "asset"."originalFileName",
+      "asset"."originalPath",
+      "asset"."ownerId",
+      "asset"."stackId",
+      "asset"."thumbhash",
+      "asset"."type",
+      "asset"."width",
+      "asset"."height",
+      smart_search.embedding <=> $1 as "distance"
+    from
+      "asset"
+      left join "asset_exif" on "asset"."id" = "asset_exif"."assetId"
+      inner join "smart_search" on "asset"."id" = "smart_search"."assetId"
+    where
+      "asset"."ownerId" = any ($2::uuid[])
+      and (
+        "asset"."visibility" != $3
+        or "asset"."ownerId" = $4
+      )
+      and true
+    order by
+      smart_search.embedding <=> $5
+    limit
+      $6
   )
-  and true
+select
+  *
+from
+  "nearest"
 order by
-  smart_search.embedding <=> $4,
-  "asset"."id" asc
+  distance + 0,
+  id
 limit
-  $5
+  $7
 offset
-  $6
+  $8
 commit
 
 -- SearchRepository.searchStatisticsV3 (baseline)

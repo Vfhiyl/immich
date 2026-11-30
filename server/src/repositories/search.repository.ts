@@ -242,15 +242,17 @@ const getSmartSearchCutOff = async (
   nearest: SelectQueryBuilder<DB, 'asset' | 'smart_search', object>,
 ) => {
   const { sample, deviations, minimum } = SMART_SEARCH_CUTOFF;
+  // the whole library when it is not much larger than the sample (or unknown), else a sample of its rows at random:
+  // not of its pages (SYSTEM) cut by a LIMIT, which takes the rows first on the disk, the oldest (a reported library of
+  // 4,426 photos showed up to 44% more photos than by all of them)
+  const { rows: tables } = await sql<{ rows: number }>`
+    select reltuples as rows from pg_class where oid = 'smart_search'::regclass
+  `.execute(trx);
+  const library = Number(tables[0]?.rows ?? -1);
+  const share = library > sample * 1.5 ? (100 * sample) / library : undefined;
   const { rows } = await sql<{ mean: number | null; deviation: number | null }>`
-    with sampled as (
-      select embedding <=> ${embedding} as distance
-      from smart_search tablesample system (
-        least(100, 100.0 * ${sample * 2} / greatest(1, (select reltuples from pg_class where oid = 'smart_search'::regclass)))
-      ) repeatable (0)
-      limit ${sample}
-    )
-    select avg(distance) as mean, stddev_pop(distance) as deviation from sampled
+    select avg(embedding <=> ${embedding}) as mean, stddev_pop(embedding <=> ${embedding}) as deviation
+    from smart_search ${share === undefined ? sql`` : sql`tablesample bernoulli (${sql.lit(share)}) repeatable (0)`}
   `.execute(trx);
   const [{ mean, deviation }] = rows;
   const closest = await nearest
@@ -264,6 +266,38 @@ const getSmartSearchCutOff = async (
   }
   return Math.max(Number(mean) - deviations * Number(deviation), Number(floor));
 };
+
+/**
+The photos of a search by `embedding` (its filters in `search`, joined with smart_search), nearest first, `take` of
+them from `skip` (and one more, to tell a next page), within `maxDistance` if given. The nearest are taken by the
+vector index in a materialized CTE, with every filter but the distance, which applies outside it: pgvector ends an
+iterative scan with a distance filter in the same query early (a reported search for "cat" got 32 of the 47 photos
+within its cut-off), and a relaxed order is put in order outside (https://github.com/pgvector/pgvector#iterative-index-scans,
+`+ 0` for Postgres 17+)
+*/
+const searchNearest = <O>(
+  trx: Kysely<DB>,
+  search: SelectQueryBuilder<DB, 'asset' | 'smart_search', O>,
+  embedding: string,
+  { skip, take, maxDistance }: { skip: number; take: number; maxDistance?: number },
+) =>
+  trx
+    .with(
+      (cte) => cte('nearest').materialized(),
+      () =>
+        search
+          .select(sql<number>`smart_search.embedding <=> ${embedding}`.as('distance'))
+          .orderBy(sql`smart_search.embedding <=> ${embedding}`)
+          .limit(skip + take + 1),
+    )
+    .selectFrom('nearest')
+    .selectAll()
+    .$if(maxDistance !== undefined, (qb) => qb.where(sql<number>`distance`, '<=', maxDistance!))
+    .orderBy(sql`distance + 0`)
+    .orderBy(sql`id`)
+    .limit(take + 1)
+    .offset(skip)
+    .execute();
 
 @Injectable()
 export class SearchRepository {
@@ -388,17 +422,14 @@ export class SearchRepository {
             searchAssetBuilderLegacy(trx, options).innerJoin('smart_search', 'asset.id', 'smart_search.assetId'),
           )
         : undefined;
-      const items = await searchAssetBuilderLegacy(trx, options)
-        .select(columns.searchAsset)
-        .innerJoin('smart_search', 'asset.id', 'smart_search.assetId')
-        .$if(maxDistance !== undefined, (qb) =>
-          qb.where(sql<number>`smart_search.embedding <=> ${options.embedding}`, '<=', maxDistance!),
-        )
-        .orderBy(sql`smart_search.embedding <=> ${options.embedding}`)
-        .orderBy('asset.id', 'asc')
-        .limit(pagination.size + 1)
-        .offset((pagination.page - 1) * pagination.size)
-        .execute();
+      const items = await searchNearest(
+        trx,
+        searchAssetBuilderLegacy(trx, options)
+          .select(columns.searchAsset)
+          .innerJoin('smart_search', 'asset.id', 'smart_search.assetId'),
+        options.embedding,
+        { skip: (pagination.page - 1) * pagination.size, take: pagination.size, maxDistance },
+      );
       return paginationHelper(items, pagination.size);
     });
   }
@@ -462,6 +493,8 @@ export class SearchRepository {
         .selectFrom('cte')
         .selectAll()
         .where('cte.distance', '<=', maxDistance)
+        // nearest first: the index may give them slightly out of order (relaxed, see setVectorSearch)
+        .orderBy(sql`cte.distance + 0`)
         .execute();
     });
   }
@@ -647,17 +680,14 @@ export class SearchRepository {
             searchAssetBuilder(trx, options, scope).innerJoin('smart_search', 'asset.id', 'smart_search.assetId'),
           )
         : undefined;
-      const items = await searchAssetBuilder(trx, options, scope)
-        .select(columns.searchAsset)
-        .innerJoin('smart_search', 'asset.id', 'smart_search.assetId')
-        .$if(maxDistance !== undefined, (qb) =>
-          qb.where(sql<number>`smart_search.embedding <=> ${options.embedding}`, '<=', maxDistance!),
-        )
-        .orderBy(sql`smart_search.embedding <=> ${options.embedding}`)
-        .orderBy('asset.id', 'asc')
-        .limit(pagination.take + 1)
-        .offset(pagination.skip ?? 0)
-        .execute();
+      const items = await searchNearest(
+        trx,
+        searchAssetBuilder(trx, options, scope)
+          .select(columns.searchAsset)
+          .innerJoin('smart_search', 'asset.id', 'smart_search.assetId'),
+        options.embedding,
+        { skip: pagination.skip ?? 0, take: pagination.take, maxDistance },
+      );
       return paginationHelper(items, pagination.take);
     });
   }
