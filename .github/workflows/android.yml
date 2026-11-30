@@ -1,6 +1,8 @@
 name: Android app
 # Builds the Android app for a release: arm64 only, signed with our release key. The APK and its SHA-256 are an artifact
-# of the run; publish them as a release by hand.
+# of the run, and (`publish`, the default) a release of their own: tag app-<release> on the commit built, not a
+# pre-release, the APK and its SHA-256 attached. Obtainium follows these releases (web/src/lib/constants.ts): the
+# newest with the APK, its version taken from the tag.
 #
 # Secrets (Settings → Secrets and variables → Actions):
 #   KEY_JKS                 the keystore (PKCS12), base64, with the key under the alias `immich` (not a secret, as
@@ -15,6 +17,10 @@ on:
       release:
         description: 'Name of the release: the version of mobile/pubspec.yaml and a number of our own (1–99), e.g. 3.4.2-1'
         required: true
+      publish:
+        description: 'Publish it as the release app-<release> (else only the artifact of the run)'
+        type: boolean
+        default: true
 
 permissions: {}
 
@@ -124,3 +130,38 @@ jobs:
           path: |
             output/immich-${{ inputs.release }}-android-arm64.apk
             output/immich-${{ inputs.release }}-android-arm64.apk.sha256
+
+  publish:
+    name: Publish the release
+    needs: build
+    if: ${{ inputs.publish }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      RELEASE: ${{ inputs.release }}
+      REPO: ${{ github.repository }}
+      SHA: ${{ github.sha }}
+    steps:
+      - name: Download the APK
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: immich-${{ inputs.release }}-android-arm64
+          path: output
+
+      - name: Check the APK
+        working-directory: output
+        run: sha256sum --check "immich-$RELEASE-android-arm64.apk.sha256"
+
+      - name: Publish
+        run: |
+          tag="app-$RELEASE"
+          # a release is never replaced: phones that installed it would not take another APK of the same version
+          if gh release view "$tag" --repo "$REPO" > /dev/null 2>&1; then
+            echo "The release $tag exists already: build the next number" >&2
+            exit 1
+          fi
+          gh release create "$tag" --repo "$REPO" --target "$SHA" --title "Android app $RELEASE" \
+            --notes "Immich for Android $RELEASE (arm64), signed with this repository's release key: it updates earlier releases of here, not Immich's app from Google Play or F-Droid (uninstall that first). SHA-256 in the .sha256 file." \
+            "output/immich-$RELEASE-android-arm64.apk" "output/immich-$RELEASE-android-arm64.apk.sha256"
