@@ -146,8 +146,14 @@ where
 
 -- DuplicateRepository.search
 begin
+select
+  extversion as version
+from
+  pg_extension
+where
+  extname = 'vector'
 set
-  local vchordrq.probes = 1
+  local hnsw.ef_search = 100
 with
   "cte" as (
     select

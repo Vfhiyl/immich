@@ -95,6 +95,12 @@ export class DatabaseService extends BaseService {
         throw new Error(messages.invalidDowngrade({ name, extension, availableVersion, installedVersion }));
       }
 
+      if (extension === DatabaseExtension.Vector && lt(availableVersion, '0.8.0')) {
+        this.logger.warn(
+          `pgvector ${availableVersion} cannot scan its index on until a search has its rows (0.8.0 can): searches by vector compare every vector instead, which is slower on a large library. Please update pgvector to 0.8.0 or later.`,
+        );
+      }
+
       try {
         await this.databaseRepository.reindexVectorsIfNeeded([VectorIndex.Clip, VectorIndex.Face]);
       } catch (error) {

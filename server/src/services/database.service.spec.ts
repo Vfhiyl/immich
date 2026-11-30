@@ -357,9 +357,31 @@ describe(DatabaseService.name, () => {
       await expect(sut.onBootstrap()).resolves.toBeUndefined();
 
       expect(mocks.database.dropExtension).toHaveBeenCalledExactlyOnceWith(DatabaseExtension.VectorChord);
-      expect(mocks.logger.warn).toHaveBeenCalledTimes(1);
-      expect(mocks.logger.warn.mock.calls[0][0]).toContain('DROP EXTENSION vchord');
+      const drop = mocks.logger.warn.mock.calls.filter(([message]) => message.includes('DROP EXTENSION vchord'));
+      expect(drop).toHaveLength(1);
     });
+
+    it.each([
+      ['0.6.0', true],
+      ['0.8.0', false],
+    ])(
+      'should warn of pgvector %s, which cannot scan its index on until a search has its rows: %s',
+      async (version, warned) => {
+        mocks.config.getEnv.mockReturnValue(
+          mockEnvData({ database: { ...envData.database, vectorExtension: DatabaseExtension.Vector } }),
+        );
+        mocks.database.getVectorExtension.mockResolvedValue(DatabaseExtension.Vector);
+        mocks.database.getExtensionVersionRange.mockReturnValue('>=0.5 <1');
+        mocks.database.getExtensionVersions.mockResolvedValue([
+          { name: DatabaseExtension.Vector, installedVersion: version, availableVersion: version },
+        ]);
+
+        await expect(sut.onBootstrap()).resolves.toBeUndefined();
+
+        const warnings = mocks.logger.warn.mock.calls.filter(([message]) => message.includes('Please update pgvector'));
+        expect(warnings).toHaveLength(warned ? 1 : 0);
+      },
+    );
 
     it(`should not try to drop pgvector when using vectorchord`, async () => {
       mocks.database.getExtensionVersions.mockResolvedValue([

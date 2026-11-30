@@ -6,7 +6,7 @@ import { columns } from 'src/database.js';
 import { Chunked, DummyValue, GenerateSql } from 'src/decorators.js';
 import { MapAsset } from 'src/dtos/asset-response.dto.js';
 import { AssetType, VectorIndex } from 'src/enum.js';
-import { probes } from 'src/repositories/database.repository.js';
+import { setVectorSearch } from 'src/repositories/database.repository.js';
 import { DB } from 'src/schema/index.js';
 import { AssetExifTable } from 'src/schema/tables/asset-exif.table.js';
 import { anyUuid, asUuid, withDefaultVisibility } from 'src/utils/database.js';
@@ -193,7 +193,7 @@ export class DuplicateRepository {
   })
   search({ assetId, embedding, maxDistance, type, userIds }: DuplicateSearch) {
     return this.db.transaction().execute(async (trx) => {
-      await sql`set local vchordrq.probes = ${sql.lit(probes[VectorIndex.Clip])}`.execute(trx);
+      await setVectorSearch(trx, VectorIndex.Clip, DUPLICATE_SEARCH_LIMIT);
       return await trx
         .with('cte', (qb) =>
           qb

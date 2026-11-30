@@ -6,7 +6,7 @@ import { FileMigrationProvider, Migrator } from 'kysely/migration';
 import { InjectKysely } from 'nestjs-kysely';
 import { readdir } from 'node:fs/promises';
 import { join } from 'node:path';
-import { diff } from 'semver';
+import { coerce, diff, gte } from 'semver';
 import z from 'zod';
 import {
   EXTENSION_NAMES,
@@ -55,6 +55,54 @@ export async function getVectorExtension(runner: Kysely<DB>): Promise<VectorExte
 export const probes: Record<VectorIndex, number> = {
   [VectorIndex.Clip]: 1,
   [VectorIndex.Face]: 1,
+};
+
+/** pgvector from 0.8.0 scans its HNSW index on until a query has its rows (hnsw.iterative_scan) */
+let pgvectorScansOn: Promise<boolean> | undefined;
+
+/**
+Settings, for the transaction `trx` (SET LOCAL), of a search by the vector `index` for `rows` rows (its LIMIT and
+OFFSET), so that it gets them all, in order, whatever the planner does. VectorChord: its probes. pgvector: its HNSW
+index gives at most hnsw.ef_search rows (40 by default) and the filters of the query are applied after, so a page
+came short and was taken for the last (a library of 4,426 photos searched gave 40-43); from 0.8.0 the index is
+scanned on until the query has its rows, in order (strict_order, https://github.com/pgvector/pgvector#iterative-index-scans),
+with a list of candidates as long as the rows (100-1000, the range pgvector allows up to); before 0.8.0, which cannot,
+an `exact` search (smart search, which a person pages through) does not use the index: every vector is compared,
+slower on a large library
+*/
+export const setVectorSearch = async (
+  trx: Kysely<DB>,
+  index: VectorIndex,
+  rows: number,
+  { exact = false }: { exact?: boolean } = {},
+) => {
+  switch (await getVectorExtension(trx)) {
+    case DatabaseExtension.VectorChord: {
+      await sql`set local vchordrq.probes = ${sql.lit(probes[index])}`.execute(trx);
+      return;
+    }
+    case DatabaseExtension.Vector: {
+      pgvectorScansOn ??= sql<{
+        version: string;
+      }>`select extversion as version from pg_extension where extname = 'vector'`
+        .execute(trx)
+        .then(({ rows }) => !!rows[0] && gte(coerce(rows[0].version) ?? '0.0.0', '0.8.0'))
+        .catch(() => false);
+      const candidates = Math.min(Math.max(rows, 100), 1000);
+      if (await pgvectorScansOn) {
+        await sql`set local hnsw.iterative_scan = strict_order`.execute(trx);
+        await sql`set local hnsw.ef_search = ${sql.lit(candidates)}`.execute(trx);
+        return;
+      }
+      // before 0.8.0: what a person pages through (`exact`) compares every vector; the searches of each photo or face
+      // of a library (duplicates, faces), which would compare every vector with every other, keep the index with more
+      // candidates, which may miss a neighbour the filters leave out
+      await (
+        exact ? sql`set local enable_indexscan = off` : sql`set local hnsw.ef_search = ${sql.lit(candidates)}`
+      ).execute(trx);
+      return;
+    }
+  }
 };
 
 @Injectable()

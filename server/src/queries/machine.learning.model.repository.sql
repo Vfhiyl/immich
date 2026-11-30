@@ -259,6 +259,9 @@ where
   (a.embedding <=> b.embedding) <= $2
 
 -- MachineLearningModelRepository.getNearFacePairs
+begin
+set
+  local hnsw.ef_search = 100
 select
   f."faceId" as a,
   n."faceId" as b
@@ -282,6 +285,7 @@ where
   and n.distance <= $3
   and other."personGroupId" = $4
   and other."deletedAt" is null
+commit
 
 -- MachineLearningModelRepository.getPeopleWithPicture
 select

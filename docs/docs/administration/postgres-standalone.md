@@ -27,6 +27,10 @@ The Immich server will check the VectorChord version on startup to ensure compat
 The current accepted range for VectorChord is `>= 0.3, < 2.0`.
 :::
 
+### pgvector without VectorChord
+
+Immich also runs on pgvector alone (`DB_VECTOR_EXTENSION=pgvector`), for example where VectorChord has no package for your system. Use pgvector `0.8.0` or later (from the [PostgreSQL Apt repository][pg-apt] if your distribution's is older): from 0.8.0 its index is scanned on until a search has all the results it asks for (iterative index scans). With an older pgvector, Immich compares every embedding for smart search instead of using the index, which is slower on a large library, and logs a warning on startup.
+
 ## Specifying the connection URL
 
 <ComposeBuilder query="database.external=true" />

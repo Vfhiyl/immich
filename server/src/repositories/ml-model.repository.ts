@@ -3,6 +3,7 @@ import { ExpressionBuilder, Kysely, sql } from 'kysely';
 import { InjectKysely } from 'nestjs-kysely';
 import { DummyValue, GenerateSql } from 'src/decorators.js';
 import { AssetFileType, AssetVisibility, SourceType, VectorIndex } from 'src/enum.js';
+import { setVectorSearch } from 'src/repositories/database.repository.js';
 import { ModelTask } from 'src/repositories/machine-learning.repository.js';
 import { DB } from 'src/schema/index.js';
 import { vectorIndexQuery } from 'src/utils/database.js';
@@ -260,8 +261,10 @@ export class MachineLearningModelRepository {
 
   /** For a person with many faces: each of `faceIds` with the nearest faces of the same person (by the vector index) */
   @GenerateSql({ params: [DummyValue.UUID, [DummyValue.UUID], 0.5, 20] })
-  async getNearFacePairs(personGroupId: string, faceIds: string[], maxDistance: number, neighbours: number) {
-    const { rows } = await sql<{ a: string; b: string }>`
+  getNearFacePairs(personGroupId: string, faceIds: string[], maxDistance: number, neighbours: number) {
+    return this.db.transaction().execute(async (trx) => {
+      await setVectorSearch(trx, VectorIndex.Face, neighbours);
+      const { rows } = await sql<{ a: string; b: string }>`
       select f."faceId" as a, n."faceId" as b from face_search f
       cross join lateral (
         select s."faceId", s.embedding <=> f.embedding as distance from face_search s
@@ -269,8 +272,9 @@ export class MachineLearningModelRepository {
       ) n
       join asset_face other on other.id = n."faceId"
       where f."faceId" = any(${faceIds}::uuid[]) and n."faceId" <> f."faceId" and n.distance <= ${maxDistance}
-        and other."personGroupId" = ${personGroupId} and other."deletedAt" is null`.execute(this.db);
-    return rows;
+        and other."personGroupId" = ${personGroupId} and other."deletedAt" is null`.execute(trx);
+      return rows;
+    });
   }
 
   /** The people (of every owner) whose picture is one of `faceIds` */
