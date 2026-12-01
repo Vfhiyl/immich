@@ -179,6 +179,8 @@ export class MachineLearningModelService extends BaseService {
         await this.jobRepository.queueAll([
           // the photos whose embedding could not be made for the new model have none now
           { name: JobName.SmartSearchQueueAll, data: { force: false } },
+          // the bias of the photos, against the bank of the new model
+          { name: JobName.SmartSearchBias },
           { name: JobName.AssetDetectDuplicatesQueueAll, data: { force: true } },
         ]);
         break;

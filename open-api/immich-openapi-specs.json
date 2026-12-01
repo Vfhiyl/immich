@@ -26239,6 +26239,7 @@
           "SmartSearchQueueAll",
           "SmartSearch",
           "SmartSearchRebuild",
+          "SmartSearchBias",
           "FaceDetectionRebuild",
           "FaceRegroup",
           "OcrRebuild",

@@ -2,6 +2,7 @@ import { SystemConfig } from 'src/dtos/config.dto.js';
 import { AssetFileType, AssetVisibility, ImmichWorker, JobName, JobStatus, SystemMetadataKey } from 'src/enum.js';
 import { SmartInfoService } from 'src/services/smart-info.service.js';
 import { getCLIPModelInfo } from 'src/utils/misc.js';
+import { SMART_SEARCH_BANK } from 'src/utils/smart-search-bank.js';
 import { AssetFactory } from 'test/factories/asset.factory.js';
 import { systemConfigStub } from 'test/fixtures/system-config.stub.js';
 import { ServiceMocks, makeStream, newTestService } from 'test/utils.js';
@@ -191,6 +192,66 @@ describe(SmartInfoService.name, () => {
       expect(mocks.assetJob.streamForEncodeClip).toHaveBeenCalledWith(true);
       expect(mocks.database.setDimensionSize).toHaveBeenCalledExactlyOnceWith(512);
     });
+
+    it('should queue the bias of the photos, with the bank of a new model', async () => {
+      mocks.assetJob.streamForEncodeClip.mockReturnValue(makeStream([]));
+
+      await sut.handleQueueEncodeClip({ force: true });
+
+      expect(mocks.job.queue).toHaveBeenCalledWith({ name: JobName.SmartSearchBias });
+    });
+  });
+
+  describe('handleBias', () => {
+    it('should do nothing if smart search is disabled', async () => {
+      mocks.systemMetadata.get.mockResolvedValue(systemConfigStub.machineLearningDisabled);
+
+      await expect(sut.handleBias()).resolves.toBe(JobStatus.Skipped);
+
+      expect(mocks.machineLearning.encodeText).not.toHaveBeenCalled();
+      expect(mocks.search.setBias).not.toHaveBeenCalled();
+    });
+
+    it('should make the words of the bank the model has none of, in their language', async () => {
+      mocks.search.getBankWords.mockResolvedValue(SMART_SEARCH_BANK.slice(1).map(({ word }) => word));
+      mocks.machineLearning.encodeText.mockResolvedValue('[0.1]');
+      mocks.search.getWithoutBias.mockResolvedValue([]);
+
+      await expect(sut.handleBias()).resolves.toBe(JobStatus.Success);
+
+      const [{ word, language }] = SMART_SEARCH_BANK;
+      expect(mocks.machineLearning.encodeText).toHaveBeenCalledExactlyOnceWith(
+        word,
+        expect.objectContaining({ modelName: 'ViT-B-32__openai', language }),
+      );
+      expect(mocks.search.addBankWord).toHaveBeenCalledExactlyOnceWith('ViT-B-32__openai', word, '[0.1]');
+    });
+
+    it('should work out the bias of the photos without one, batch by batch', async () => {
+      mocks.search.getBankWords.mockResolvedValue(SMART_SEARCH_BANK.map(({ word }) => word));
+      mocks.search.getWithoutBias
+        .mockResolvedValueOnce(['a', 'b'])
+        .mockResolvedValueOnce(['c'])
+        .mockResolvedValueOnce(['c'])
+        .mockResolvedValue([]);
+
+      await expect(sut.handleBias()).resolves.toBe(JobStatus.Success);
+
+      expect(mocks.machineLearning.encodeText).not.toHaveBeenCalled();
+      expect(mocks.search.setBias.mock.calls).toEqual([
+        ['ViT-B-32__openai', ['a', 'b']],
+        ['ViT-B-32__openai', ['c']],
+      ]);
+    });
+
+    it('should stop when the bias of photos stays unknown', async () => {
+      mocks.search.getBankWords.mockResolvedValue(SMART_SEARCH_BANK.map(({ word }) => word));
+      mocks.search.getWithoutBias.mockResolvedValue(['a']);
+
+      await expect(sut.handleBias()).resolves.toBe(JobStatus.Success);
+
+      expect(mocks.search.setBias).toHaveBeenCalledOnce();
+    });
   });
 
   describe('handleEncodeClip', () => {
@@ -224,7 +285,7 @@ describe(SmartInfoService.name, () => {
         asset.files[0].path,
         expect.objectContaining({ modelName: 'ViT-B-32__openai' }),
       );
-      expect(mocks.search.upsert).toHaveBeenCalledWith(asset.id, '[0.01, 0.02, 0.03]');
+      expect(mocks.search.upsert).toHaveBeenCalledWith(asset.id, '[0.01, 0.02, 0.03]', 'ViT-B-32__openai');
     });
 
     it('should encode the preview from a leased local file and release it before waiting for the database', async () => {
@@ -310,7 +371,7 @@ describe(SmartInfoService.name, () => {
         asset.files[0].path,
         expect.objectContaining({ modelName: 'ViT-B-32__openai' }),
       );
-      expect(mocks.search.upsert).toHaveBeenCalledWith(asset.id, '[0.01, 0.02, 0.03]');
+      expect(mocks.search.upsert).toHaveBeenCalledWith(asset.id, '[0.01, 0.02, 0.03]', 'ViT-B-32__openai');
     });
   });
 

@@ -225,6 +225,7 @@ describe(MachineLearningModelService.name, () => {
       });
       expect(mocks.job.queueAll).toHaveBeenCalledWith([
         { name: JobName.SmartSearchQueueAll, data: { force: false } },
+        { name: JobName.SmartSearchBias },
         { name: JobName.AssetDetectDuplicatesQueueAll, data: { force: true } },
       ]);
     });

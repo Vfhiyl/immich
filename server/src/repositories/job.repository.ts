@@ -467,6 +467,10 @@ export class JobRepository {
       case JobName.FacialRecognitionQueueAll: {
         return { deduplication: { id: JobName.FacialRecognitionQueueAll } };
       }
+      case JobName.SmartSearchBias: {
+        // one waits at most: it works out every photo without a bias
+        return { deduplication: { id: JobName.SmartSearchBias } };
+      }
       case JobName.VersionCheck: {
         return { deduplication: { id: JobName.VersionCheck } };
       }

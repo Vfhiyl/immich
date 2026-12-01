@@ -10029,6 +10029,7 @@ export enum JobName {
     SmartSearchQueueAll = "SmartSearchQueueAll",
     SmartSearch = "SmartSearch",
     SmartSearchRebuild = "SmartSearchRebuild",
+    SmartSearchBias = "SmartSearchBias",
     FaceDetectionRebuild = "FaceDetectionRebuild",
     FaceRegroup = "FaceRegroup",
     OcrRebuild = "OcrRebuild",

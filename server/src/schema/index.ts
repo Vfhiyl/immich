@@ -90,6 +90,7 @@ import { PluginTable } from 'src/schema/tables/plugin.table.js';
 import { SessionTable } from 'src/schema/tables/session.table.js';
 import { SharedLinkAssetTable } from 'src/schema/tables/shared-link-asset.table.js';
 import { SharedLinkTable } from 'src/schema/tables/shared-link.table.js';
+import { SmartSearchBankTable } from 'src/schema/tables/smart-search-bank.table.js';
 import { SmartSearchRebuildTable } from 'src/schema/tables/smart-search-rebuild.table.js';
 import { SmartSearchTable } from 'src/schema/tables/smart-search.table.js';
 import { StackAuditTable } from 'src/schema/tables/stack-audit.table.js';
@@ -200,6 +201,7 @@ export class ImmichDatabase {
     MachineLearningModelTable,
     AssetMachineLearningResultTable,
     SmartSearchRebuildTable,
+    SmartSearchBankTable,
     FaceUserAssignmentTable,
     FaceUserRejectionTable,
     FaceRegroupTable,
@@ -363,6 +365,7 @@ export interface DB {
   ml_model: MachineLearningModelTable;
   asset_ml_result: AssetMachineLearningResultTable;
   smart_search_rebuild: SmartSearchRebuildTable;
+  smart_search_bank: SmartSearchBankTable;
   face_user_assignment: FaceUserAssignmentTable;
   face_user_rejection: FaceUserRejectionTable;
   face_regroup: FaceRegroupTable;

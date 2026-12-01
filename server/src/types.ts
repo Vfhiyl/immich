@@ -449,6 +449,7 @@ export type JobItem =
   | { name: JobName.SmartSearchQueueAll; data: IBaseJob }
   | { name: JobName.SmartSearch; data: IMachineLearningJob }
   | { name: JobName.SmartSearchRebuild; data: IModelRebuildJob }
+  | { name: JobName.SmartSearchBias; data?: IBaseJob }
   | { name: JobName.AssetEmptyTrash; data?: IBaseJob }
 
   // Duplicate Detection

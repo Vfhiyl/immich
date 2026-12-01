@@ -199,34 +199,7 @@ set
 with
   "nearest" as materialized (
     select
-      "asset"."id",
-      "asset"."updateId",
-      "asset"."createdAt",
-      "asset"."updatedAt",
-      "asset"."deletedAt",
-      "asset"."status",
-      "asset"."checksum",
-      "asset"."checksumAlgorithm",
-      "asset"."duplicateId",
-      "asset"."duration",
-      "asset"."fileCreatedAt",
-      "asset"."fileModifiedAt",
-      "asset"."isExternal",
-      "asset"."isFavorite",
-      "asset"."isOffline",
-      "asset"."isEdited",
-      "asset"."visibility",
-      "asset"."libraryId",
-      "asset"."livePhotoVideoId",
-      "asset"."localDateTime",
-      "asset"."originalFileName",
-      "asset"."originalPath",
-      "asset"."ownerId",
-      "asset"."stackId",
-      "asset"."thumbhash",
-      "asset"."type",
-      "asset"."width",
-      "asset"."height",
+      "asset"."id" as "id",
       smart_search.embedding <=> $1 as "distance"
     from
       "asset"
@@ -244,7 +217,7 @@ with
       $7
   )
 select
-  *
+  "id"
 from
   "nearest"
 order by
@@ -410,6 +383,47 @@ from
   inner join "cte" on "asset"."id" = "cte"."assetId"
 order by
   "asset_exif"."city"
+
+-- SearchRepository.getBankWords
+select
+  "word"
+from
+  "smart_search_bank"
+where
+  "model" = $1
+
+-- SearchRepository.getWithoutBias
+select
+  "assetId"
+from
+  "smart_search"
+where
+  "bias" is null
+limit
+  $1
+
+-- SearchRepository.setBias
+update smart_search s
+set
+  bias = (
+    select
+      avg(similarity)
+    from
+      (
+        select
+          1 - (s.embedding <=> b.embedding) as similarity
+        from
+          smart_search_bank b
+        where
+          b.model = $1
+        order by
+          similarity desc
+        limit
+          $2
+      ) nearest
+  )
+where
+  s."assetId" = any ($3::uuid[])
 
 -- SearchRepository.getStates
 select distinct
@@ -1832,34 +1846,7 @@ set
 with
   "nearest" as materialized (
     select
-      "asset"."id",
-      "asset"."updateId",
-      "asset"."createdAt",
-      "asset"."updatedAt",
-      "asset"."deletedAt",
-      "asset"."status",
-      "asset"."checksum",
-      "asset"."checksumAlgorithm",
-      "asset"."duplicateId",
-      "asset"."duration",
-      "asset"."fileCreatedAt",
-      "asset"."fileModifiedAt",
-      "asset"."isExternal",
-      "asset"."isFavorite",
-      "asset"."isOffline",
-      "asset"."isEdited",
-      "asset"."visibility",
-      "asset"."libraryId",
-      "asset"."livePhotoVideoId",
-      "asset"."localDateTime",
-      "asset"."originalFileName",
-      "asset"."originalPath",
-      "asset"."ownerId",
-      "asset"."stackId",
-      "asset"."thumbhash",
-      "asset"."type",
-      "asset"."width",
-      "asset"."height",
+      "asset"."id" as "id",
       smart_search.embedding <=> $1 as "distance"
     from
       "asset"
@@ -1878,7 +1865,7 @@ with
       $6
   )
 select
-  *
+  "id"
 from
   "nearest"
 order by
@@ -1897,34 +1884,7 @@ set
 with
   "nearest" as materialized (
     select
-      "asset"."id",
-      "asset"."updateId",
-      "asset"."createdAt",
-      "asset"."updatedAt",
-      "asset"."deletedAt",
-      "asset"."status",
-      "asset"."checksum",
-      "asset"."checksumAlgorithm",
-      "asset"."duplicateId",
-      "asset"."duration",
-      "asset"."fileCreatedAt",
-      "asset"."fileModifiedAt",
-      "asset"."isExternal",
-      "asset"."isFavorite",
-      "asset"."isOffline",
-      "asset"."isEdited",
-      "asset"."visibility",
-      "asset"."libraryId",
-      "asset"."livePhotoVideoId",
-      "asset"."localDateTime",
-      "asset"."originalFileName",
-      "asset"."originalPath",
-      "asset"."ownerId",
-      "asset"."stackId",
-      "asset"."thumbhash",
-      "asset"."type",
-      "asset"."width",
-      "asset"."height",
+      "asset"."id" as "id",
       smart_search.embedding <=> $1 as "distance"
     from
       "asset"
@@ -1946,7 +1906,7 @@ with
       $8
   )
 select
-  *
+  "id"
 from
   "nearest"
 order by
@@ -1965,34 +1925,7 @@ set
 with
   "nearest" as materialized (
     select
-      "asset"."id",
-      "asset"."updateId",
-      "asset"."createdAt",
-      "asset"."updatedAt",
-      "asset"."deletedAt",
-      "asset"."status",
-      "asset"."checksum",
-      "asset"."checksumAlgorithm",
-      "asset"."duplicateId",
-      "asset"."duration",
-      "asset"."fileCreatedAt",
-      "asset"."fileModifiedAt",
-      "asset"."isExternal",
-      "asset"."isFavorite",
-      "asset"."isOffline",
-      "asset"."isEdited",
-      "asset"."visibility",
-      "asset"."libraryId",
-      "asset"."livePhotoVideoId",
-      "asset"."localDateTime",
-      "asset"."originalFileName",
-      "asset"."originalPath",
-      "asset"."ownerId",
-      "asset"."stackId",
-      "asset"."thumbhash",
-      "asset"."type",
-      "asset"."width",
-      "asset"."height",
+      "asset"."id" as "id",
       smart_search.embedding <=> $1 as "distance"
     from
       "asset"
@@ -2011,7 +1944,7 @@ with
       $6
   )
 select
-  *
+  "id"
 from
   "nearest"
 order by

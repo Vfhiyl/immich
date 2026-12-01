@@ -69,7 +69,7 @@ describe('jobs of models during a rebuild', () => {
     });
 
     it('should keep the embedding of the new model apart from those that are searched', async () => {
-      mocks.search.getEmbedding.mockResolvedValue({ assetId: asset.id, embedding: '[0.2]' });
+      mocks.search.getEmbedding.mockResolvedValue({ assetId: asset.id, embedding: '[0.2]', bias: null });
 
       await expect(sut.handleEncodeClip({ id: asset.id })).resolves.toBe(JobStatus.Success);
 
@@ -96,7 +96,7 @@ describe('jobs of models during a rebuild', () => {
         asset.files[0].path,
         expect.objectContaining({ modelName: 'ViT-B-16__openai' }),
       );
-      expect(mocks.search.upsert).toHaveBeenCalledWith(asset.id, '[0.1]');
+      expect(mocks.search.upsert).toHaveBeenCalledWith(asset.id, '[0.1]', 'ViT-B-16__openai');
     });
 
     it('should not search with an embedding of other files than those searched', async () => {

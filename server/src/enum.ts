@@ -1053,6 +1053,8 @@ export enum JobName {
   SmartSearch = 'SmartSearch',
   /** Makes the embeddings of every photo again for the model smart search changes to, then switches to them */
   SmartSearchRebuild = 'SmartSearchRebuild',
+  /** Makes the bank of the model smart search uses, then works out the bias of the photos without one */
+  SmartSearchBias = 'SmartSearchBias',
   /** Detects the faces of every photo again for the model facial recognition changed to */
   FaceDetectionRebuild = 'FaceDetectionRebuild',
   /** Regroups the people after the faces of every photo were detected again for another model */

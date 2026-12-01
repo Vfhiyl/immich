@@ -2,7 +2,7 @@ import { Kysely, sql } from 'kysely';
 import { AssetVisibility, VectorIndex } from 'src/enum.js';
 import { setVectorSearch } from 'src/repositories/database.repository.js';
 import { LoggingRepository } from 'src/repositories/logging.repository.js';
-import { SMART_SEARCH_CUTOFF, SearchRepository } from 'src/repositories/search.repository.js';
+import { SMART_SEARCH_CUTOFF, SMART_SEARCH_DEBIAS, SearchRepository } from 'src/repositories/search.repository.js';
 import { DB } from 'src/schema/index.js';
 import { BaseService } from 'src/services/base.service.js';
 import { newMediumService } from 'test/medium.factory.js';
@@ -183,13 +183,112 @@ describe('smart search', () => {
       }
     }, 180_000);
 
-    it('should still show the nearest few of a text no photo is about', async () => {
+    it('should not fill a page with photos a text is not about', async () => {
       const { user, sut } = await setup(2000, (index) => embedding(index + 1000));
 
       const page = await search(sut, user.id, embedding(QUERY), true);
 
-      expect(page.items).toHaveLength(SMART_SEARCH_CUTOFF.minimum);
+      // (a few of 2,000 at random are 3 deviations above the mean, about 0.1%)
+      expect(page.items.length).toBeLessThan(10);
       expect(page.hasNextPage).toBe(false);
+    }, 180_000);
+  });
+
+  describe('photos that come up for any query (hubs)', () => {
+    // a bank of 8 words, and a photo as similar to each of them as to the query (a card of a big word is to any short
+    // query): 0.58 to the query, far above the cut-off, and 0.29 to each word
+    const BANK = Array.from({ length: 8 }, (_, index) => embedding(500_000 + index));
+    const hub = () => {
+      const vectors = [embedding(QUERY), ...BANK].map((vector) => JSON.parse(vector) as number[]);
+      const mixed = vectors[0].map(
+        (value, index) => value + 0.5 * vectors.slice(1).reduce((sum, v) => sum + v[index], 0),
+      );
+      const norm = Math.hypot(...mixed);
+      return `[${mixed.map((value) => value / norm).join(',')}]`;
+    };
+    const library = (index: number) => (index < 30 ? near(index + 1) : index === 30 ? hub() : embedding(index + 1000));
+    const withBias = async (db: Kysely<DB>, sut: SearchRepository) => {
+      for (const [index, vector] of BANK.entries()) {
+        await sut.addBankWord('model', `word ${index}`, vector);
+      }
+      const ids = await db.selectFrom('smart_search').select('assetId').execute();
+      await sut.setBias(
+        'model',
+        ids.map(({ assetId }) => assetId),
+      );
+    };
+    const hubId = async (db: Kysely<DB>) => {
+      const { rows } = await sql<{ assetId: string }>`
+        select "assetId" from smart_search order by embedding <=> ${hub()}::vector limit 1
+      `.execute(db);
+      return rows[0].assetId;
+    };
+
+    it('should take down a photo by how similar it is to the words of the bank', async () => {
+      const { db, user, sut } = await setup(2031, library);
+      const id = await hubId(db);
+
+      const before = await search(sut, user.id, embedding(QUERY), true);
+      expect(before.items.map((item) => item.id)).toContain(id);
+
+      await withBias(db, sut);
+      expect(await sut.getWithoutBias(10)).toEqual([]);
+      const { bias } = await db
+        .selectFrom('smart_search')
+        .select('bias')
+        .where('assetId', '=', id)
+        .executeTakeFirstOrThrow();
+      expect(bias).toBeCloseTo(0.29, 1);
+
+      const after = await search(sut, user.id, embedding(QUERY), true);
+      expect(after.items.map((item) => item.id)).not.toContain(id);
+      expect(after.items.length).toBeGreaterThanOrEqual(30);
+      expect(after.hasNextPage).toBe(false);
+    }, 180_000);
+
+    it('should work out the bias of a photo as its embedding is made, and forget it with the model', async () => {
+      const { db, sut } = await setup(40, library);
+      await withBias(db, sut);
+      const id = await hubId(db);
+
+      await sut.upsert(id, embedding(1));
+      expect(await sut.getWithoutBias(10)).toEqual([id]);
+      await sut.upsert(id, hub(), 'model');
+      expect(await sut.getWithoutBias(10)).toEqual([]);
+      await sut.upsert(id, hub(), 'another model');
+      expect(await sut.getWithoutBias(10)).toEqual([id]);
+
+      await sut.clearBias();
+      expect(await sut.getWithoutBias(100)).toHaveLength(40);
+    }, 180_000);
+
+    it('should show the same photos page by page as at once, however many photos it ranks again', async () => {
+      const { db, user, sut } = await setup(2031, library);
+      await withBias(db, sut);
+      const byPage = async (size: number) => {
+        const ids: string[] = [];
+        for (let page = 1; ; page++) {
+          const result = await sut.searchSmart(
+            { page, size },
+            { userIds: [user.id], embedding: embedding(QUERY), visibility: AssetVisibility.Timeline, cutOff: true },
+          );
+          ids.push(...result.items.map(({ id }) => id));
+          if (!result.hasNextPage) {
+            return ids;
+          }
+        }
+      };
+
+      const atOnce = await byPage(250);
+      const candidates = SMART_SEARCH_DEBIAS.candidates;
+      SMART_SEARCH_DEBIAS.candidates = 4;
+      try {
+        expect(await byPage(250)).toEqual(atOnce);
+        expect(await byPage(7)).toEqual(atOnce);
+      } finally {
+        SMART_SEARCH_DEBIAS.candidates = candidates;
+      }
+      expect(atOnce.length).toBeGreaterThanOrEqual(30);
     }, 180_000);
   });
 });

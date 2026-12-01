@@ -9,17 +9,79 @@ import { BaseService } from 'src/services/base.service.js';
 import type { JobOf } from 'src/types.js';
 import { batched, getCLIPModelInfo, isSmartSearchEnabled } from 'src/utils/misc.js';
 import { isRebuilding } from 'src/utils/ml-models.js';
+import { SMART_SEARCH_BANK } from 'src/utils/smart-search-bank.js';
+
+/** The photos whose bias is worked out at once */
+const BIAS_BATCH_SIZE = 1000;
 
 @Injectable()
 export class SmartInfoService extends BaseService {
   @OnEvent({ name: 'ConfigInit', workers: [ImmichWorker.Microservices] })
   async onConfigInit({ newConfig }: ArgOf<'ConfigInit'>) {
     await this.init(newConfig);
+    await this.queueBias(newConfig);
   }
 
   @OnEvent({ name: 'ConfigUpdate', workers: [ImmichWorker.Microservices], server: true })
   async onConfigUpdate({ newConfig }: ArgOf<'ConfigUpdate'>) {
     await this.init(newConfig);
+    await this.queueBias(newConfig);
+  }
+
+  /** The bank of the model and the bias of the photos without one (see handleBias), if there is any to make */
+  private async queueBias(config: SystemConfig) {
+    if (isSmartSearchEnabled(config.machineLearning)) {
+      await this.jobRepository.queue({ name: JobName.SmartSearchBias });
+    }
+  }
+
+  /**
+  Makes the embeddings of the bank of words (SMART_SEARCH_BANK) by the model smart search uses, those it has none of
+  (once for each model: a few hundred texts), then works out the bias of the photos without one, in batches (see
+  SmartSearchTable.bias): those that were made before the bank was, or before the model changed
+  */
+  @OnJob({ name: JobName.SmartSearchBias, queue: QueueName.SmartSearch })
+  async handleBias(): Promise<JobStatus> {
+    const { machineLearning } = await this.getConfig({ withCache: false });
+    if (!isSmartSearchEnabled(machineLearning)) {
+      return JobStatus.Skipped;
+    }
+
+    const model = await this.getSearchedModel(machineLearning);
+    const kept = new Set(await this.searchRepository.getBankWords(model));
+    const missing = SMART_SEARCH_BANK.filter(({ word }) => !kept.has(word));
+    if (missing.length > 0) {
+      this.logger.log(`Making the bank of ${missing.length} words of model ${model} for the bias of photos`);
+    }
+    for (const { word, language } of missing) {
+      const embedding = await this.machineLearningRepository.encodeText(word, { modelName: model, language });
+      await this.searchRepository.addBankWord(model, word, embedding);
+    }
+
+    let done = 0;
+    for (;;) {
+      const assetIds = await this.searchRepository.getWithoutBias(BIAS_BATCH_SIZE);
+      if (assetIds.length === 0) {
+        break;
+      }
+      await this.searchRepository.setBias(model, assetIds);
+      // (a photo whose bias stays null, as of another dimension while it changes, is not worked out again here)
+      const left = await this.searchRepository.getWithoutBias(BIAS_BATCH_SIZE);
+      done += assetIds.length;
+      if (left.length > 0 && left.every((id) => assetIds.includes(id))) {
+        break;
+      }
+    }
+    if (done > 0) {
+      this.logger.log(`Worked out the bias of ${done} photos for model ${model}`);
+    }
+    return JobStatus.Success;
+  }
+
+  /** The model of the embeddings that are searched (another than the configured one while a rebuild runs) */
+  private async getSearchedModel(machineLearning: SystemConfig['machineLearning']) {
+    const { active } = await this.machineLearningModels.getState(ModelTask.SEARCH, machineLearning);
+    return active?.name ?? machineLearning.clip.modelName;
   }
 
   @OnEvent({ name: 'ConfigValidate' })
@@ -78,6 +140,8 @@ export class SmartInfoService extends BaseService {
     for await (const assets of batched(this.assetJobRepository.streamForEncodeClip(force))) {
       await this.jobRepository.queueAll(assets.map((asset) => ({ name: JobName.SmartSearch, data: { id: asset.id } })));
     }
+    // (the embeddings made again work out their bias as they are made; the bank of a new model first)
+    await this.jobRepository.queue({ name: JobName.SmartSearchBias });
 
     return JobStatus.Success;
   }
@@ -120,7 +184,7 @@ export class SmartInfoService extends BaseService {
     const state = await this.machineLearningModels.getState(ModelTask.SEARCH, machineLearning);
     const { modelId } = observed;
     if (!isRebuilding(state) || !state.active) {
-      await this.searchRepository.upsert(asset.id, embedding);
+      await this.searchRepository.upsert(asset.id, embedding, state.active?.name ?? machineLearning.clip.modelName);
       return JobStatus.Success;
     }
 
@@ -142,7 +206,7 @@ export class SmartInfoService extends BaseService {
           state.active,
         )
       ) {
-        await this.searchRepository.upsert(asset.id, searched.embedding);
+        await this.searchRepository.upsert(asset.id, searched.embedding, state.active.name);
       }
     }
 

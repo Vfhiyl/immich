@@ -223,81 +223,136 @@ export interface GetCameraLensModelsOptions {
 /**
 How many photos a search by text shows: those whose similarity to the query is SMART_SEARCH_CUTOFF.deviations standard
 deviations above its mean over a sample of the library (most photos have nothing to do with a query, and the ones
-that do stand out of them), and at least SMART_SEARCH_CUTOFF.minimum. A rule on the scores of each query itself:
-which similarity makes a photo relevant shifts from query to query, language and model, while this did not. Measured
-(misc/measure/search-cutoff.py, COCO val2017, 80 kinds of objects in English and Chinese): 3 is best by F1 for
-ViT-B-32 and SigLIP2, in both languages, on 1,000 and 5,000 photos; an absolute floor added nothing
-(cos-design/research/smart-search-cutoff.md)
+that do stand out of them). A rule on the scores of each query itself: which similarity makes a photo relevant
+shifts from query to query, language and model, while this did not. Measured (misc/measure/search-cutoff.py, COCO
+val2017, 80 kinds of objects in English and Chinese): 3 is best by F1 for ViT-B-32 and SigLIP2, in both languages,
+on 1,000 and 5,000 photos; an absolute floor added nothing (cos-design/research/smart-search-cutoff.md). None
+shown when none stands out: no photos unrelated to the query to fill a page (as a minimum of 20 did)
 */
-export const SMART_SEARCH_CUTOFF = { deviations: 3, minimum: 20, sample: 2000 };
+export const SMART_SEARCH_CUTOFF = { deviations: 3, sample: 2000 };
 
 /**
-The largest distance (cosine, as `<=>`) a search by text with `embedding` shows (see SMART_SEARCH_CUTOFF), within the
-transaction `trx` of the search. `nearest` is the search (its filters) joined with smart_search, for the minimum. The
-sample is the same for each page (REPEATABLE), so the pages of a search agree
+Photos that come up for any query ("hubs": cards of a big word scored about 3 deviations above the mean for almost
+any short Chinese query) are lowered by how similar they are to queries in general: s' = s - weight * bias, with
+bias the mean similarity to the `neighbours` nearest words of a fixed bank (Nearest Neighbor Normalization, EMNLP
+2024; see SmartSearchTable.bias). Measured (misc/measure/search-hubs.py, cards of big words added to COCO): with
+weight 1.25 and 128 words, a card passed the cut-off for 1% of Chinese queries rather than 88% (SigLIP2), and F1 rose
+from 0.43 to 0.54 in Chinese, 0.51 to 0.54 in English (ViT-B-32). The nearest by the vector index are ranked again,
+`candidates` of them at first (see searchNearestByText)
 */
-const getSmartSearchCutOff = async (
-  trx: Kysely<DB>,
-  embedding: string,
-  nearest: SelectQueryBuilder<DB, 'asset' | 'smart_search', object>,
-) => {
-  const { sample, deviations, minimum } = SMART_SEARCH_CUTOFF;
-  // the whole library when it is not much larger than the sample (or unknown), else a sample of its rows at random:
-  // not of its pages (SYSTEM) cut by a LIMIT, which takes the rows first on the disk, the oldest (a reported library of
-  // 4,426 photos showed up to 44% more photos than by all of them)
-  const { rows: tables } = await sql<{ rows: number }>`
-    select reltuples as rows from pg_class where oid = 'smart_search'::regclass
+export const SMART_SEARCH_DEBIAS = { weight: 1.25, neighbours: 128, candidates: 1000 };
+
+/** The distance of a photo to a query once its bias is taken off (photos without one yet: the mean bias) */
+const debiased = (embedding: string, meanBias: number) =>
+  sql<number>`(smart_search.embedding <=> ${embedding}) + ${SMART_SEARCH_DEBIAS.weight} * coalesce(smart_search.bias, ${meanBias})`;
+
+/**
+The largest (debiased) distance of a search by text, from the mean and spread of its distances over the library, and
+the mean and least bias: the whole
+library when it is not much larger than the sample (or unknown), else a sample of its rows at random, not of its
+pages (SYSTEM) cut by a LIMIT, which takes the rows first on the disk (a reported library of 4,426 photos showed up to
+44% more photos than by all of them)
+*/
+const getSmartSearchCutOff = async (trx: Kysely<DB>, embedding: string) => {
+  const { sample, deviations } = SMART_SEARCH_CUTOFF;
+  const { rows: tables } = await sql<{ rows: number; meanBias: number | null; minBias: number | null }>`
+    select reltuples as rows, biases."meanBias", biases."minBias"
+    from pg_class, (select avg(bias) as "meanBias", min(bias) as "minBias" from smart_search) biases
+    where oid = 'smart_search'::regclass
   `.execute(trx);
   const library = Number(tables[0]?.rows ?? -1);
+  const meanBias = Number(tables[0]?.meanBias ?? 0);
+  const minBias = Math.min(Number(tables[0]?.minBias ?? 0), meanBias);
   const share = library > sample * 1.5 ? (100 * sample) / library : undefined;
   const { rows } = await sql<{ mean: number | null; deviation: number | null }>`
-    select avg(embedding <=> ${embedding}) as mean, stddev_pop(embedding <=> ${embedding}) as deviation
+    select avg(${debiased(embedding, meanBias)}) as mean, stddev_pop(${debiased(embedding, meanBias)}) as deviation
     from smart_search ${share === undefined ? sql`` : sql`tablesample bernoulli (${sql.lit(share)}) repeatable (0)`}
   `.execute(trx);
   const [{ mean, deviation }] = rows;
-  const closest = await nearest
-    .select(sql<number>`smart_search.embedding <=> ${embedding}`.as('distance'))
-    .orderBy(sql`smart_search.embedding <=> ${embedding}`)
-    .limit(minimum)
-    .execute();
-  const floor = closest.at(-1)?.distance;
-  if (mean === null || deviation === null || floor === undefined) {
+  if (mean === null || deviation === null) {
     return;
   }
-  return Math.max(Number(mean) - deviations * Number(deviation), Number(floor));
+  return { maxDistance: Number(mean) - deviations * Number(deviation), meanBias, minBias };
 };
 
 /**
-The photos of a search by `embedding` (its filters in `search`, joined with smart_search), nearest first, `take` of
-them from `skip` (and one more, to tell a next page), within `maxDistance` if given. The nearest are taken by the
-vector index in a materialized CTE, with every filter but the distance, which applies outside it: pgvector ends an
-iterative scan with a distance filter in the same query early (a reported search for "cat" got 32 of the 47 photos
-within its cut-off), and a relaxed order is put in order outside (https://github.com/pgvector/pgvector#iterative-index-scans,
-`+ 0` for Postgres 17+)
+The ids of the photos of a search by `embedding` (its filters in `search`, joined with smart_search), nearest first,
+`take` of them from `skip` (and one more, to tell a next page). The nearest are taken by the vector index in a
+materialized CTE, with every filter but the distance, which applies outside it: pgvector ends an iterative scan with
+a distance filter in the same query early (a reported search for "cat" got 32 of the 47 photos within its cut-off),
+and a relaxed order is put in order outside (https://github.com/pgvector/pgvector#iterative-index-scans, `+ 0` for
+Postgres 17+)
 */
-const searchNearest = <O>(
+const searchNearest = async (
   trx: Kysely<DB>,
-  search: SelectQueryBuilder<DB, 'asset' | 'smart_search', O>,
+  search: SelectQueryBuilder<DB, 'asset' | 'smart_search', object>,
   embedding: string,
-  { skip, take, maxDistance }: { skip: number; take: number; maxDistance?: number },
-) =>
-  trx
+  { skip, take }: { skip: number; take: number },
+) => {
+  const rows = await trx
     .with(
       (cte) => cte('nearest').materialized(),
       () =>
         search
-          .select(sql<number>`smart_search.embedding <=> ${embedding}`.as('distance'))
+          .select(['asset.id as id', sql<number>`smart_search.embedding <=> ${embedding}`.as('distance')])
           .orderBy(sql`smart_search.embedding <=> ${embedding}`)
           .limit(skip + take + 1),
     )
     .selectFrom('nearest')
-    .selectAll()
-    .$if(maxDistance !== undefined, (qb) => qb.where(sql<number>`distance`, '<=', maxDistance!))
+    .select('id')
     .orderBy(sql`distance + 0`)
     .orderBy(sql`id`)
     .limit(take + 1)
     .offset(skip)
     .execute();
+  return rows.map(({ id }) => id as string);
+};
+
+/**
+The ids of the photos of a search by text, as searchNearest, those within the cut-off by their debiased distance, in
+its order. A photo's debiased distance is at least its distance + weight * the least bias, so every photo within the
+cut-off is among the nearest by the index up to that distance: SMART_SEARCH_DEBIAS.candidates of them are taken, twice
+as many while the farthest is not past it, the same photos whichever the page. Without a distance filter in the query
+(see searchNearest), and put in order here
+*/
+const searchNearestByText = async (
+  trx: Kysely<DB>,
+  search: SelectQueryBuilder<DB, 'asset' | 'smart_search', object>,
+  embedding: string,
+  { skip, take }: { skip: number; take: number },
+) => {
+  const cutOff = await getSmartSearchCutOff(trx, embedding);
+  if (!cutOff) {
+    return [];
+  }
+  const { maxDistance, meanBias, minBias } = cutOff;
+  const farthest = maxDistance - SMART_SEARCH_DEBIAS.weight * minBias;
+  for (let limit = SMART_SEARCH_DEBIAS.candidates; ; limit *= 2) {
+    const rows = await search
+      .select([
+        'asset.id as id',
+        sql<number>`smart_search.embedding <=> ${embedding}`.as('distance'),
+        debiased(embedding, meanBias).as('debiased'),
+      ])
+      .orderBy(sql`smart_search.embedding <=> ${embedding}`)
+      .limit(limit)
+      .execute();
+    if (rows.length === limit && rows.every(({ distance }) => distance <= farthest)) {
+      continue;
+    }
+    return rows
+      .filter(({ debiased }) => debiased <= maxDistance)
+      .toSorted((a, b) => a.debiased - b.debiased || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
+      .slice(skip, skip + take + 1)
+      .map(({ id }) => id as string);
+  }
+};
+
+/** `items` in the order of `ids` */
+const inOrder = <T extends { id: string }>(ids: string[], items: T[]) => {
+  const byId = new Map(items.map((item) => [item.id, item]));
+  return ids.flatMap((id) => byId.get(id) ?? []);
+};
 
 @Injectable()
 export class SearchRepository {
@@ -414,22 +469,25 @@ export class SearchRepository {
     }
 
     return this.db.transaction().execute(async (trx) => {
-      await setVectorSearch(trx, VectorIndex.Clip, pagination.page * pagination.size + 1, { exact: true });
-      const maxDistance = options.cutOff
-        ? await getSmartSearchCutOff(
-            trx,
-            options.embedding,
-            searchAssetBuilderLegacy(trx, options).innerJoin('smart_search', 'asset.id', 'smart_search.assetId'),
-          )
-        : undefined;
-      const items = await searchNearest(
+      const rows = pagination.page * pagination.size + 1;
+      await setVectorSearch(
         trx,
-        searchAssetBuilderLegacy(trx, options)
-          .select(columns.searchAsset)
-          .innerJoin('smart_search', 'asset.id', 'smart_search.assetId'),
-        options.embedding,
-        { skip: (pagination.page - 1) * pagination.size, take: pagination.size, maxDistance },
+        VectorIndex.Clip,
+        options.cutOff ? Math.max(rows, SMART_SEARCH_DEBIAS.candidates) : rows,
+        {
+          exact: true,
+        },
       );
+      const joined = () =>
+        searchAssetBuilderLegacy(trx, options).innerJoin('smart_search', 'asset.id', 'smart_search.assetId');
+      const ids = await (options.cutOff ? searchNearestByText : searchNearest)(trx, joined(), options.embedding, {
+        skip: (pagination.page - 1) * pagination.size,
+        take: pagination.size,
+      });
+      const items =
+        ids.length === 0
+          ? []
+          : inOrder(ids, await joined().select(columns.searchAsset).where('asset.id', 'in', ids).execute());
       return paginationHelper(items, pagination.size);
     });
   }
@@ -577,12 +635,69 @@ export class SearchRepository {
       .execute();
   }
 
-  async upsert(assetId: string, embedding: string): Promise<void> {
+  /** The embedding of a photo, its bias worked out again (against the bank of `model`, if made yet) */
+  async upsert(assetId: string, embedding: string, model?: string): Promise<void> {
     await this.db
       .insertInto('smart_search')
-      .values({ assetId, embedding })
-      .onConflict((oc) => oc.column('assetId').doUpdateSet((eb) => ({ embedding: eb.ref('excluded.embedding') })))
+      .values({ assetId, embedding, bias: null })
+      .onConflict((oc) =>
+        oc.column('assetId').doUpdateSet((eb) => ({ embedding: eb.ref('excluded.embedding'), bias: null })),
+      )
       .execute();
+    if (model) {
+      await this.setBias(model, [assetId]);
+    }
+  }
+
+  /** The words of the bank (see SMART_SEARCH_BANK) whose embeddings by `model` are kept */
+  @GenerateSql({ params: [DummyValue.STRING] })
+  async getBankWords(model: string): Promise<string[]> {
+    const rows = await this.db.selectFrom('smart_search_bank').select('word').where('model', '=', model).execute();
+    return rows.map(({ word }) => word);
+  }
+
+  async addBankWord(model: string, word: string, embedding: string): Promise<void> {
+    await this.db
+      .insertInto('smart_search_bank')
+      .values({ model, word, embedding })
+      .onConflict((oc) =>
+        oc.columns(['model', 'word']).doUpdateSet((eb) => ({ embedding: eb.ref('excluded.embedding') })),
+      )
+      .execute();
+  }
+
+  /** Photos whose bias is not worked out yet, `limit` of them */
+  @GenerateSql({ params: [1000] })
+  async getWithoutBias(limit: number): Promise<string[]> {
+    const rows = await this.db
+      .selectFrom('smart_search')
+      .select('assetId')
+      .where('bias', 'is', null)
+      .limit(limit)
+      .execute();
+    return rows.map(({ assetId }) => assetId);
+  }
+
+  /**
+  Works out the bias of `assetIds`: the mean similarity to the SMART_SEARCH_DEBIAS.neighbours nearest words of the bank
+  of `model` (left null while it has none)
+  */
+  @GenerateSql({ params: [DummyValue.STRING, [DummyValue.UUID]] })
+  async setBias(model: string, assetIds: string[]): Promise<void> {
+    await sql`
+      update smart_search s set bias = (
+        select avg(similarity) from (
+          select 1 - (s.embedding <=> b.embedding) as similarity from smart_search_bank b where b.model = ${model}
+          order by similarity desc limit ${SMART_SEARCH_DEBIAS.neighbours}
+        ) nearest
+      )
+      where s."assetId" = any(${assetIds}::uuid[])
+    `.execute(this.db);
+  }
+
+  /** Forgets the bias of every photo, worked out against another model's bank (its embeddings changed) */
+  async clearBias(): Promise<void> {
+    await this.db.updateTable('smart_search').set({ bias: null }).execute();
   }
 
   async getCountries(userIds: string[]): Promise<string[]> {
@@ -672,22 +787,25 @@ export class SearchRepository {
     scope: AssetSearchScope,
   ) {
     return this.db.transaction().execute(async (trx) => {
-      await setVectorSearch(trx, VectorIndex.Clip, (pagination.skip ?? 0) + pagination.take + 1, { exact: true });
-      const maxDistance = options.cutOff
-        ? await getSmartSearchCutOff(
-            trx,
-            options.embedding,
-            searchAssetBuilder(trx, options, scope).innerJoin('smart_search', 'asset.id', 'smart_search.assetId'),
-          )
-        : undefined;
-      const items = await searchNearest(
+      const rows = (pagination.skip ?? 0) + pagination.take + 1;
+      await setVectorSearch(
         trx,
-        searchAssetBuilder(trx, options, scope)
-          .select(columns.searchAsset)
-          .innerJoin('smart_search', 'asset.id', 'smart_search.assetId'),
-        options.embedding,
-        { skip: pagination.skip ?? 0, take: pagination.take, maxDistance },
+        VectorIndex.Clip,
+        options.cutOff ? Math.max(rows, SMART_SEARCH_DEBIAS.candidates) : rows,
+        {
+          exact: true,
+        },
       );
+      const joined = () =>
+        searchAssetBuilder(trx, options, scope).innerJoin('smart_search', 'asset.id', 'smart_search.assetId');
+      const ids = await (options.cutOff ? searchNearestByText : searchNearest)(trx, joined(), options.embedding, {
+        skip: pagination.skip ?? 0,
+        take: pagination.take,
+      });
+      const items =
+        ids.length === 0
+          ? []
+          : inOrder(ids, await joined().select(columns.searchAsset).where('asset.id', 'in', ids).execute());
       return paginationHelper(items, pagination.take);
     });
   }

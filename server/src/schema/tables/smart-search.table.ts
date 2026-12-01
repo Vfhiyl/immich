@@ -15,4 +15,12 @@ export class SmartSearchTable {
 
   @Column({ type: 'vector', length: 512, storage: 'external', synchronize: false })
   embedding!: string;
+
+  /**
+  How similar the photo is to queries in general: the mean similarity to its nearest words of a fixed bank
+  (smart_search_bank, see SMART_SEARCH_DEBIAS); searches lower its similarity by it, so that a photo that comes up
+  for any query (a card of a big word) does not. Null until worked out (the bank of the model is made first)
+  */
+  @Column({ type: 'real', nullable: true })
+  bias!: number | null;
 }
