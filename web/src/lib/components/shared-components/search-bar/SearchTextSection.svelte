@@ -2,6 +2,7 @@
   import { searchManager } from '#lib/managers/search-manager.svelte.ts';
   import { createPreloadedQuery } from '#lib/queries/client.ts';
   import { getUserConfigQuery } from '#lib/queries/config-user.query.ts';
+  import type { SearchFilter } from '#lib/types.ts';
   import { Text } from '@immich/ui';
   import { t } from 'svelte-i18n';
   import SearchButton from './SearchButton.svelte';
@@ -12,7 +13,7 @@
 
   let queryType = $derived(searchManager.filter.queryType);
 
-  const setType = (type: 'smart' | 'metadata' | 'description' | 'fullPath' | 'ocr') => {
+  const setType = (type: SearchFilter['queryType']) => {
     searchManager.setQueryType(type);
   };
 </script>
@@ -21,9 +22,12 @@
   <fieldset>
     <Text class="mb-5">{$t('search_type_description')}</Text>
     <div class="flex flex-wrap gap-2">
+      <SearchButton checked active={queryType === 'all'} onclick={() => setType('all')}>
+        {$t('all')}
+      </SearchButton>
       {#if config.machineLearning.clip.enabled}
         <SearchButton checked active={queryType === 'smart'} onclick={() => setType('smart')}>
-          {$t('context')}
+          {getSearchTypeTitle('smart')}
         </SearchButton>
       {/if}
       <SearchButton checked active={queryType === 'metadata'} onclick={() => setType('metadata')}>

@@ -9,6 +9,8 @@ import {
   MetadataSearchDto,
   PlacesResponseDto,
   RandomSearchDto,
+  SearchAllDto,
+  SearchAllResponseDto,
   SearchFilter,
   SearchPeopleDto,
   SearchPlacesDto,
@@ -198,6 +200,43 @@ export class SearchService extends BaseService {
     );
 
     return this.mapResponse(items, { auth }, { nextPage: hasNextPage ? (page + 1).toString() : null });
+  }
+
+  /**
+  The photos a text finds: first those with it in them (OCR), in their file name or description, then, by smart search,
+  those that show what it describes (within its cut-off, not those of the first). A "quoted" text only the first, as
+  without smart search. Each page tells the sections of its photos
+  */
+  async searchAll(auth: AuthDto, dto: SearchAllDto): Promise<SearchAllResponseDto> {
+    if (dto.visibility === AssetVisibility.Locked) {
+      requireElevatedPermission(auth);
+    }
+
+    const quoted = /^"(.*)"$/s.exec(dto.query);
+    const text = (quoted ? quoted[1] : dto.query).trim();
+    const { machineLearning } = await this.getConfig({ withCache: false });
+    const userIds = await this.getUserIdsToSearch(auth, dto.visibility);
+    const embedding =
+      !quoted && isSmartSearchEnabled(machineLearning)
+        ? await this.resolveEmbedding(auth, { ...dto, query: text }, machineLearning)
+        : undefined;
+    const page = dto.page ?? 1;
+    const { items, hasNextPage, sections } = await this.searchRepository.searchAll(
+      { page, size: dto.size },
+      {
+        ...dto,
+        userIds,
+        viewingUserId: auth.user.id,
+        text,
+        embedding,
+        visibility: dto.visibility ?? (auth.session?.hasElevatedPermission ? undefined : 'not-locked'),
+      },
+    );
+
+    return {
+      ...this.mapResponse(items, { auth }, { nextPage: hasNextPage ? (page + 1).toString() : null }),
+      sections,
+    };
   }
 
   async getAssetsByCity(auth: AuthDto): Promise<AssetResponseDto[]> {

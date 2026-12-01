@@ -37,7 +37,8 @@ class FixedSegmentBuilder extends SegmentBuilder {
         GroupAssetsBy.month => HeaderType.month,
         GroupAssetsBy.day || GroupAssetsBy.auto =>
           bucket is TimeBucket && bucket.date.month != previousDate?.month ? HeaderType.monthAndDay : HeaderType.day,
-        GroupAssetsBy.none => HeaderType.none,
+        // (the sections of a search in every way: under their title, as a day)
+        GroupAssetsBy.none => bucket is SectionBucket ? HeaderType.day : HeaderType.none,
       };
       final headerExtent = SegmentBuilder.headerExtent(timelineHeader);
 

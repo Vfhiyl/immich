@@ -2,7 +2,7 @@ import { BadRequestException, UnauthorizedException } from '@nestjs/common';
 import { beforeEach, vitest } from 'vitest';
 import { mapAsset } from 'src/dtos/asset-response.dto.js';
 import { SearchSuggestionType } from 'src/dtos/search.dto.js';
-import { AssetVisibility } from 'src/enum.js';
+import { AssetVisibility, SearchMatch } from 'src/enum.js';
 import { SearchService } from 'src/services/search.service.js';
 import { AssetFactory } from 'test/factories/asset.factory.js';
 import { AuthFactory } from 'test/factories/auth.factory.js';
@@ -292,6 +292,54 @@ describe(SearchService.name, () => {
         sut.searchMetadata(auth, { size: 250, filter: { or: [{ albumIds: { any: [albumId] } }] } }),
       ).resolves.toBeDefined();
       expect(mocks.search.searchMetadataV3).toHaveBeenCalled();
+    });
+  });
+
+  describe('searchAll', () => {
+    beforeEach(() => {
+      mocks.search.searchAll.mockResolvedValue({
+        hasNextPage: true,
+        items: [],
+        sections: [{ match: SearchMatch.Text, count: 0 }],
+      });
+      mocks.machineLearning.encodeText.mockResolvedValue('[1, 2, 3]');
+    });
+
+    it('should search the text in every way, with its embedding', async () => {
+      const result = await sut.searchAll(authStub.user1, { size: 100, query: 'kite', language: 'en' });
+
+      expect(mocks.machineLearning.encodeText).toHaveBeenCalledWith(
+        'kite',
+        expect.objectContaining({ modelName: expect.any(String), language: 'en' }),
+      );
+      expect(mocks.search.searchAll).toHaveBeenCalledWith(
+        { page: 1, size: 100 },
+        expect.objectContaining({ text: 'kite', embedding: '[1, 2, 3]', userIds: [authStub.user1.user.id] }),
+      );
+      expect(result.sections).toEqual([{ match: SearchMatch.Text, count: 0 }]);
+      expect(result.assets.nextPage).toBe('2');
+    });
+
+    it('should search a quoted text only in the text of photos', async () => {
+      await sut.searchAll(authStub.user1, { size: 100, query: '"kite festival"', page: 2 });
+
+      expect(mocks.machineLearning.encodeText).not.toHaveBeenCalled();
+      expect(mocks.search.searchAll).toHaveBeenCalledWith(
+        { page: 2, size: 100 },
+        expect.objectContaining({ text: 'kite festival', embedding: undefined }),
+      );
+    });
+
+    it('should search only the text of photos without smart search', async () => {
+      mocks.systemMetadata.get.mockResolvedValue({ machineLearning: { clip: { enabled: false } } });
+
+      await sut.searchAll(authStub.user1, { size: 100, query: 'kite' });
+
+      expect(mocks.machineLearning.encodeText).not.toHaveBeenCalled();
+      expect(mocks.search.searchAll).toHaveBeenCalledWith(
+        { page: 1, size: 100 },
+        expect.objectContaining({ text: 'kite', embedding: undefined }),
+      );
     });
   });
 

@@ -9,6 +9,7 @@ import {
   AssetOrderSchema,
   AssetTypeSchema,
   AssetVisibilitySchema,
+  SearchMatch,
   SearchOrderField,
   SearchOrderFieldSchema,
 } from 'src/enum.js';
@@ -464,6 +465,34 @@ const SearchResponseSchema = z
   .meta({ id: 'SearchResponseDto' });
 
 export class SearchResponseDto extends createZodDto(SearchResponseSchema) {}
+
+const SearchAllSchema = BaseSearchWithResultsSchema.extend({
+  query: z
+    .string()
+    .trim()
+    .min(1)
+    .describe(
+      'Text to search: the assets with it in them (OCR), in their file name or description, then those it describes; in double quotes, only the first',
+    ),
+  language: z.string().optional().describe('Search language code'),
+  page: z.int().min(1).optional().describe('Page number'),
+  size: z.int().min(1).max(1000).default(100).describe('Number of results to return'),
+}).meta({ id: 'SearchAllDto' });
+
+export class SearchAllDto extends createZodDto(SearchAllSchema) {}
+
+const SearchSectionSchema = z
+  .object({
+    match: z.enum(SearchMatch).describe('How the assets of the section match the text').meta({ id: 'SearchMatch' }),
+    count: z.int().min(0).describe('Number of assets of this page in the section, after those of the sections before'),
+  })
+  .meta({ id: 'SearchSectionDto' });
+
+const SearchAllResponseSchema = SearchResponseSchema.extend({
+  sections: z.array(SearchSectionSchema).describe('The sections of the assets of this page, in their order'),
+}).meta({ id: 'SearchAllResponseDto' });
+
+export class SearchAllResponseDto extends createZodDto(SearchAllResponseSchema) {}
 
 const SearchStatisticsResponseSchema = z
   .object({

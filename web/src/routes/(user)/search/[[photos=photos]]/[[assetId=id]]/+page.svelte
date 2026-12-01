@@ -29,13 +29,17 @@
   import { toTimelineAsset } from '#lib/utils/timeline-util.ts';
   import {
     AssetVisibility,
+    SearchMatch,
     getPerson,
     getTagById,
+    searchAll,
     searchAssets,
     searchSmart,
     type AlbumResponseDto,
     type AssetResponseDto,
     type MetadataSearchDto,
+    type SearchResponseDto,
+    type SearchSectionDto,
     type SmartSearchDto,
   } from '@immich/sdk';
   import { ActionButton, CommandPaletteDefaultProvider, Icon, IconButton, LoadingSpinner } from '@immich/ui';
@@ -58,12 +62,39 @@
 
   let nextPage = $state(1);
   let searchResultAlbums: AlbumResponseDto[] = $state([]);
-  let searchResultAssets: AssetResponseDto[] = $state([]);
+  // the photos found, in sections of how they match the text of a search in every way (one section without a match
+  // for the other searches)
+  type Section = { match?: SearchMatch; assets: AssetResponseDto[] };
+  let sections: Section[] = $state([]);
+  let sectionElements: HTMLElement[] = $state([]);
+  const searchResultAssets = $derived(sections.flatMap((section) => section.assets));
+
+  const removeAssets = (assetIds: Set<string>) => {
+    for (const section of sections) {
+      section.assets = section.assets.filter((asset) => !assetIds.has(asset.id));
+    }
+  };
+
+  /** Adds the assets of a page, `matches` the sections they are in, in order (none: one section) */
+  const addAssets = (assets: AssetResponseDto[], matches: SearchSectionDto[] = []) => {
+    const runs = matches.length > 0 ? matches : [{ match: undefined, count: assets.length }];
+    let start = 0;
+    for (const { match, count } of runs) {
+      const last = sections.at(-1);
+      const added = assets.slice(start, start + count);
+      start += count;
+      if (last && last.match === match) {
+        last.assets.push(...added);
+      } else {
+        sections.push({ match, assets: added });
+      }
+    }
+  };
   let isLoading = $state(true);
   let scrollY = $state(0);
   let scrollYHistory = 0;
 
-  type SearchTerms = MetadataSearchDto & Pick<SmartSearchDto, 'query' | 'queryAssetId'>;
+  type SearchTerms = MetadataSearchDto & Pick<SmartSearchDto, 'query' | 'queryAssetId'> & { all?: string };
   let searchQuery = $derived(page.url.searchParams.get(QueryParameter.QUERY));
   let terms = $derived<SearchTerms>(searchQuery ? JSON.parse(searchQuery) : {});
   let searchTermKeys = $derived(getObjectKeys(terms));
@@ -108,8 +139,7 @@
   });
 
   const onAssetDelete = (assetIds: string[]) => {
-    const assetIdSet = new Set(assetIds);
-    searchResultAssets = searchResultAssets.filter((asset: AssetResponseDto) => !assetIdSet.has(asset.id));
+    removeAssets(new Set(assetIds));
   };
 
   const handleSetVisibility = (assetIds: string[]) => {
@@ -123,7 +153,7 @@
 
   async function onSearchQueryUpdate() {
     nextPage = 1;
-    searchResultAssets = [];
+    sections = [];
     searchResultAlbums = [];
     await loadNextPage(true);
   }
@@ -142,15 +172,26 @@
     };
 
     try {
-      const { albums, assets } =
-        ('query' in searchDto || 'queryAssetId' in searchDto) && config.machineLearning.clip.enabled
-          ? await searchSmart({
-              smartSearchDto: { visibility: AssetVisibility.Timeline, ...searchDto, language: $lang },
-            })
-          : await searchAssets({ metadataSearchDto: { visibility: AssetVisibility.Timeline, ...searchDto } });
+      const { all, ...rest } = searchDto;
+      let matches: SearchSectionDto[] | undefined;
+      let response: SearchResponseDto;
+      if (all) {
+        const found = await searchAll({
+          searchAllDto: { visibility: AssetVisibility.Timeline, ...rest, query: all, language: $lang },
+        });
+        response = found;
+        matches = found.sections;
+      } else if (('query' in rest || 'queryAssetId' in rest) && config.machineLearning.clip.enabled) {
+        response = await searchSmart({
+          smartSearchDto: { visibility: AssetVisibility.Timeline, ...rest, language: $lang },
+        });
+      } else {
+        response = await searchAssets({ metadataSearchDto: { visibility: AssetVisibility.Timeline, ...rest } });
+      }
 
+      const { albums, assets } = response;
       searchResultAlbums.push(...albums.items);
-      searchResultAssets.push(...assets.items);
+      addAssets(assets.items, matches);
 
       nextPage = Number(assets.nextPage) || 0;
     } catch (error) {
@@ -180,6 +221,7 @@
       isFavorite: $t('favorite'),
       isNotInAlbum: $t('not_in_any_album'),
       type: $t('media_type'),
+      all: $t('all'),
       query: $t('context'),
       city: $t('city'),
       country: $t('country'),
@@ -233,23 +275,20 @@
     assetMultiSelectManager.clear();
 
     if (terms.isNotInAlbum) {
-      const assetIdSet = new Set(assetIds);
-      searchResultAssets = searchResultAssets.filter((asset) => !assetIdSet.has(asset.id));
+      removeAssets(new Set(assetIds));
     }
   };
 
   const onAssetsArchive = (assetIds: string[]) => {
     if (!terms.visibility || terms.visibility === AssetVisibility.Timeline) {
-      const assetIdSet = new Set(assetIds);
-      searchResultAssets = searchResultAssets.filter((asset) => !assetIdSet.has(asset.id));
+      removeAssets(new Set(assetIds));
     }
   };
 
   // TODO: add back in opposite case
   const onAssetsUnarchive = (assets: TimelineAsset[]) => {
     if (terms.visibility === AssetVisibility.Archive) {
-      const assetIdSet = new Set(assets.map((asset) => asset.id));
-      searchResultAssets = searchResultAssets.filter((asset) => !assetIdSet.has(asset.id));
+      removeAssets(new Set(assets.map((asset) => asset.id)));
     }
   };
 
@@ -329,15 +368,29 @@
 >
   <section id="search-content">
     {#if searchResultAssets.length > 0}
-      <GalleryViewer
-        assets={searchResultAssets}
-        assetInteraction={assetMultiSelectManager}
-        onEndReached={loadNextPage}
-        showArchiveIcon={true}
-        {viewport}
-        onReload={onSearchQueryUpdate}
-        slidingWindowOffset={searchResultsElement.offsetTop}
-      />
+      {#each sections as section, index (index)}
+        {#if section.assets.length > 0}
+          <section bind:this={sectionElements[index]}>
+            {#if section.match}
+              <h2 class="mt-4 mb-3 text-sm font-medium text-gray-600 dark:text-gray-300">
+                {section.match === SearchMatch.Text ? $t('search_section_text') : $t('search_section_visual')}
+              </h2>
+            {/if}
+            <GalleryViewer
+              bind:assets={section.assets}
+              viewerAssets={searchResultAssets}
+              withViewer={index === sections.findIndex(({ assets }) => assets.length > 0)}
+              onRemove={(assetId) => removeAssets(new Set([assetId]))}
+              assetInteraction={assetMultiSelectManager}
+              onEndReached={index === sections.length - 1 ? loadNextPage : undefined}
+              showArchiveIcon={true}
+              {viewport}
+              onReload={onSearchQueryUpdate}
+              slidingWindowOffset={sectionElements[index]?.offsetTop ?? searchResultsElement?.offsetTop ?? 0}
+            />
+          </section>
+        {/if}
+      {/each}
     {:else if !isLoading}
       <div class="flex min-h-[calc(66vh-11rem)] w-full place-content-center items-center dark:text-white">
         <div class="flex flex-col content-center items-center text-center">

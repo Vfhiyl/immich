@@ -7,7 +7,8 @@ enum SortOrder {
   }
 }
 
-enum TextSearchType { context, filename, description, ocr }
+/// `all`: the text in photos, their file names and descriptions, then what it describes (smart search), in sections
+enum TextSearchType { all, context, filename, description, ocr }
 
 enum ActionSource { timeline, viewer }
 

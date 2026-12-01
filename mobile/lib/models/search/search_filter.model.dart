@@ -47,6 +47,8 @@ abstract class SearchFilter with _$SearchFilter {
   const SearchFilter._();
 
   const factory SearchFilter({
+    /// a text searched in every way (see TextSearchType.all)
+    String? all,
     String? context,
     String? filename,
     String? description,
@@ -64,7 +66,8 @@ abstract class SearchFilter with _$SearchFilter {
   }) = _SearchFilter;
 
   bool get isEmpty {
-    return (context == null || (context != null && context!.isEmpty)) &&
+    return (all == null || all!.isEmpty) &&
+        (context == null || (context != null && context!.isEmpty)) &&
         (filename == null || (filename!.isEmpty)) &&
         (description == null || (description!.isEmpty)) &&
         (assetId == null || (assetId!.isEmpty)) &&

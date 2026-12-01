@@ -21,6 +21,7 @@ void main() {
 
   final contextSearchIcon = find.byIcon(Icons.image_search_rounded);
   final filenameSearchIcon = find.byIcon(Icons.abc_rounded);
+  final allSearchIcon = find.byIcon(Icons.search_rounded);
 
   Future<DelayedServerInfoNotifier> pumpSearchPage(WidgetTester tester) async {
     final serverInfo = DelayedServerInfoNotifier(context.service.serverInfo);
@@ -32,14 +33,15 @@ void main() {
     return serverInfo;
   }
 
-  testWidgets('uses context search once smart search is reported by the server', (tester) async {
+  testWidgets('searches in every way by default, with or without smart search', (tester) async {
     final serverInfo = await pumpSearchPage(tester);
-    expect(filenameSearchIcon, findsOneWidget);
+    expect(allSearchIcon, findsOneWidget);
 
     serverInfo.enableSmartSearch();
     await tester.pumpAndSettle();
 
-    expect(contextSearchIcon, findsOneWidget);
+    expect(allSearchIcon, findsOneWidget);
+    expect(contextSearchIcon, findsNothing);
     expect(filenameSearchIcon, findsNothing);
   });
 
@@ -55,6 +57,6 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.byIcon(Icons.text_snippet_outlined), findsOneWidget);
-    expect(contextSearchIcon, findsNothing);
+    expect(allSearchIcon, findsNothing);
   });
 }

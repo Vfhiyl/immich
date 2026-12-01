@@ -5,10 +5,12 @@ import 'package:flutter/material.dart';
 import 'package:flutter_hooks/flutter_hooks.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:immich_mobile/domain/models/asset/base_asset.model.dart';
+import 'package:immich_mobile/domain/models/search_result.model.dart';
 import 'package:immich_mobile/domain/models/timeline.model.dart';
 import 'package:immich_mobile/extensions/build_context_extensions.dart';
 import 'package:immich_mobile/extensions/datetime_extensions.dart';
 import 'package:immich_mobile/extensions/theme_extensions.dart';
+import 'package:immich_mobile/generated/translations.g.dart';
 import 'package:immich_mobile/providers/haptic_feedback.provider.dart';
 import 'package:immich_mobile/providers/infrastructure/readonly_mode.provider.dart';
 import 'package:immich_mobile/providers/infrastructure/timeline.provider.dart';
@@ -42,6 +44,26 @@ class TimelineHeader extends HookWidget {
 
   @override
   Widget build(BuildContext context) {
+    final section = bucket;
+    if (section is SectionBucket && header != HeaderType.none) {
+      return Padding(
+        padding: const EdgeInsets.only(left: 12.0, right: 12.0),
+        child: SizedBox(
+          height: height,
+          child: Row(
+            children: [
+              Text(switch (section.section) {
+                SearchSection.text => context.t.search_section_text,
+                SearchSection.visual => context.t.search_section_visual,
+              }, style: context.textTheme.labelLarge?.copyWith(fontSize: 15)),
+              const Spacer(),
+              _BulkSelectIconButton(bucket: bucket, assetOffset: assetOffset),
+            ],
+          ),
+        ),
+      );
+    }
+
     if (bucket is! TimeBucket || header == HeaderType.none) {
       return const SizedBox.shrink();
     }

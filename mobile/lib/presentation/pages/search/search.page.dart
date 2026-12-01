@@ -20,7 +20,6 @@ import 'package:immich_mobile/presentation/widgets/search/quick_date_picker.dart
 import 'package:immich_mobile/presentation/widgets/timeline/timeline.widget.dart';
 import 'package:immich_mobile/providers/infrastructure/timeline.provider.dart';
 import 'package:immich_mobile/providers/search/search_input_focus.provider.dart';
-import 'package:immich_mobile/providers/server_info.provider.dart';
 import 'package:immich_mobile/routing/router.dart';
 import 'package:immich_mobile/widgets/common/feature_check.dart';
 import 'package:immich_mobile/widgets/common/search_field.dart';
@@ -41,12 +40,11 @@ class SearchPage extends HookConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final serverFeatures = ref.watch(serverInfoProvider.select((v) => v.serverFeatures));
-    // Stays null until the user picks a type, so the default follows the server features once they are loaded
+    // a search in every way until the user picks a type (the server searches the text only without smart search)
     final selectedTextSearchType = useState<TextSearchType?>(null);
-    final textSearchType =
-        selectedTextSearchType.value ?? (serverFeatures.smartSearch ? TextSearchType.context : TextSearchType.filename);
+    final textSearchType = selectedTextSearchType.value ?? TextSearchType.all;
     final searchHintText = switch (textSearchType) {
+      TextSearchType.all => context.t.search_all_example,
       TextSearchType.context => context.t.sunrise_on_the_beach,
       TextSearchType.filename => context.t.file_name_or_extension,
       TextSearchType.description => context.t.search_by_description_example,
@@ -496,13 +494,21 @@ class SearchPage extends HookConsumerWidget {
     }
 
     void handleTextSubmitted(String value) => search(switch (textSearchType) {
-      TextSearchType.context => filter.value.copyWith(filename: '', context: value, description: '', ocr: ''),
-      TextSearchType.filename => filter.value.copyWith(filename: value, context: '', description: '', ocr: ''),
-      TextSearchType.description => filter.value.copyWith(filename: '', context: '', description: value, ocr: ''),
-      TextSearchType.ocr => filter.value.copyWith(filename: '', context: '', description: '', ocr: value),
+      TextSearchType.all => filter.value.copyWith(all: value, filename: '', context: '', description: '', ocr: ''),
+      TextSearchType.context => filter.value.copyWith(all: '', filename: '', context: value, description: '', ocr: ''),
+      TextSearchType.filename => filter.value.copyWith(all: '', filename: value, context: '', description: '', ocr: ''),
+      TextSearchType.description => filter.value.copyWith(
+        all: '',
+        filename: '',
+        context: '',
+        description: value,
+        ocr: '',
+      ),
+      TextSearchType.ocr => filter.value.copyWith(all: '', filename: '', context: '', description: '', ocr: value),
     });
 
     IconData getSearchPrefixIcon() => switch (textSearchType) {
+      TextSearchType.all => Icons.search_rounded,
       TextSearchType.context => Icons.image_search_rounded,
       TextSearchType.filename => Icons.abc_rounded,
       TextSearchType.description => Icons.text_snippet_outlined,
@@ -538,6 +544,23 @@ class SearchPage extends HookConsumerWidget {
                 );
               },
               menuChildren: [
+                MenuItemButton(
+                  child: ListTile(
+                    leading: const Icon(Icons.search_rounded),
+                    title: Text(
+                      context.t.all,
+                      style: context.textTheme.bodyLarge?.copyWith(
+                        fontWeight: FontWeight.w500,
+                        color: textSearchType == TextSearchType.all ? context.colorScheme.primary : null,
+                      ),
+                    ),
+                    selectedColor: context.colorScheme.primary,
+                    selected: textSearchType == TextSearchType.all,
+                  ),
+                  onPressed: () {
+                    selectedTextSearchType.value = TextSearchType.all;
+                  },
+                ),
                 FeatureCheck(
                   feature: (features) => features.smartSearch,
                   child: MenuItemButton(
@@ -791,9 +814,10 @@ class _SearchResultGrid extends ConsumerWidget {
               final notifier = ref.read(paginatedSearchProvider.notifier);
               final service = ref
                   .watch(timelineFactoryProvider)
-                  .fromAssetStream(
+                  .fromAssetsInBuckets(
                     () => ref.read(paginatedSearchProvider).assets,
-                    notifier.assetCount,
+                    () => notifier.currentBuckets,
+                    notifier.buckets,
                     TimelineOrigin.search,
                   );
               ref.onDispose(service.dispose);

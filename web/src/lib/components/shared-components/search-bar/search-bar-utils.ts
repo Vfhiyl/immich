@@ -77,6 +77,9 @@ export const getSearchDateTitle = (
 export const getSearchTypeTitle = (type: string) => {
   const $t = get(t);
   switch (type) {
+    case 'smart': {
+      return $t('context');
+    }
     case 'metadata': {
       return $t('file_name_text');
     }
@@ -112,6 +115,9 @@ export const getSearchTypePlaceholder = (type: string) => {
     }
     case 'smart': {
       return $t('search_by_context_example');
+    }
+    case 'all': {
+      return $t('search_all_example');
     }
     default: {
       return $t('search_your_photos');

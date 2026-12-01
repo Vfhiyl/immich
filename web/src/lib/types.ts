@@ -1,5 +1,5 @@
 import { MediaType } from '#lib/constants.ts';
-import type { QueueResponseDto } from '@immich/sdk';
+import type { MetadataSearchDto, QueueResponseDto, SmartSearchDto } from '@immich/sdk';
 import type { ActionItem } from '@immich/ui';
 import type { DateTime } from 'luxon';
 import type { SvelteSet } from 'svelte/reactivity';
@@ -61,10 +61,13 @@ export type SearchLocationFilter = {
   city?: string;
 };
 
+/** The terms of a search in its URL: `all` searches its text in every way (searchAll) */
+export type SearchQuery = (MetadataSearchDto | SmartSearchDto) & { all?: string };
+
 export type SearchFilter = {
   query: string;
   ocr?: string;
-  queryType: 'smart' | 'metadata' | 'description' | 'fullPath' | 'ocr';
+  queryType: 'all' | 'smart' | 'metadata' | 'description' | 'fullPath' | 'ocr';
   personIds: SvelteSet<string>;
   tagIds: SvelteSet<string> | null;
   location: SearchLocationFilter;

@@ -1,3 +1,5 @@
+import 'package:immich_mobile/domain/models/search_result.model.dart';
+
 enum GroupAssetsBy { day, month, auto, none }
 
 enum HeaderType { none, month, day, monthAndDay }
@@ -16,6 +18,21 @@ class Bucket {
 
   @override
   int get hashCode => assetCount.hashCode;
+}
+
+/// The assets of a section of a search in every way, under its title
+class SectionBucket extends Bucket {
+  final SearchSection section;
+
+  const SectionBucket({required this.section, required super.assetCount});
+
+  @override
+  bool operator ==(Object other) {
+    return other is SectionBucket && assetCount == other.assetCount && section == other.section;
+  }
+
+  @override
+  int get hashCode => super.hashCode ^ section.hashCode;
 }
 
 class TimeBucket extends Bucket {

@@ -1,8 +1,8 @@
 import { MediaType, QueryType, validQueryTypes } from '#lib/constants.ts';
 import { Route } from '#lib/route.ts';
-import type { SearchFilter } from '#lib/types.ts';
+import type { SearchFilter, SearchQuery } from '#lib/types.ts';
 import { asLocalTimeISO, parseUtcDate } from '#lib/utils/date-time.ts';
-import { AssetTypeEnum, AssetVisibility, type MetadataSearchDto, type SmartSearchDto } from '@immich/sdk';
+import { AssetTypeEnum, AssetVisibility } from '@immich/sdk';
 import type { DateTime } from 'luxon';
 import { SvelteSet } from 'svelte/reactivity';
 import { goto } from '$app/navigation';
@@ -20,7 +20,7 @@ class SearchManager {
     this.#filter = this.#fromQuery({});
   }
 
-  setQuery(query: MetadataSearchDto | SmartSearchDto) {
+  setQuery(query: SearchQuery) {
     this.#filter = this.#fromQuery(query);
   }
 
@@ -33,9 +33,14 @@ class SearchManager {
     await goto(Route.search(this.#toQuery()));
   }
 
-  #fromQuery(searchQuery: MetadataSearchDto | SmartSearchDto): SearchFilter {
+  #fromQuery(searchQuery: SearchQuery): SearchFilter {
     let query = 'query' in searchQuery && searchQuery.query ? searchQuery.query : '';
     let queryType = query ? QueryType.SMART : this.#defaultQueryType();
+
+    if (searchQuery.all) {
+      query = searchQuery.all;
+      queryType = QueryType.ALL;
+    }
 
     if ('originalFileName' in searchQuery && searchQuery.originalFileName) {
       query = searchQuery.originalFileName;
@@ -98,7 +103,7 @@ class SearchManager {
     };
   }
 
-  #toQuery(): MetadataSearchDto | SmartSearchDto {
+  #toQuery(): SearchQuery {
     let type: AssetTypeEnum | undefined = undefined;
     if (this.filter.mediaType === MediaType.Image) {
       type = AssetTypeEnum.Image;
@@ -109,6 +114,7 @@ class SearchManager {
     const query = this.filter.query || undefined;
 
     return {
+      all: this.filter.queryType === 'all' ? query : undefined,
       query: this.filter.queryType === 'smart' ? query : undefined,
       queryAssetId: this.filter.queryAssetId || undefined,
       ocr: this.filter.queryType === 'ocr' ? query : undefined,
@@ -151,7 +157,7 @@ class SearchManager {
 
   #defaultQueryType(): QueryType {
     const storedQueryType = localStorage.getItem(QUERY_TYPE_STORAGE_KEY) as QueryType;
-    return validQueryTypes.has(storedQueryType) ? storedQueryType : QueryType.SMART;
+    return validQueryTypes.has(storedQueryType) ? storedQueryType : QueryType.ALL;
   }
 }
 

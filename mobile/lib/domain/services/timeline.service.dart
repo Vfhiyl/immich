@@ -83,6 +83,13 @@ class TimelineFactory {
   TimelineService fromAssetStream(List<BaseAsset> Function() getAssets, Stream<int> assetCount, TimelineOrigin type) =>
       TimelineService(_timelineRepository.fromAssetStream(getAssets, assetCount, type));
 
+  TimelineService fromAssetsInBuckets(
+    List<BaseAsset> Function() getAssets,
+    List<Bucket> Function() getBuckets,
+    Stream<List<Bucket>> buckets,
+    TimelineOrigin type,
+  ) => TimelineService(_timelineRepository.fromAssetsInBuckets(getAssets, getBuckets, buckets, type));
+
   TimelineService fromAssetsWithBuckets(List<BaseAsset> assets, TimelineOrigin type) =>
       TimelineService(_timelineRepository.fromAssetsWithBuckets(assets, type));
 

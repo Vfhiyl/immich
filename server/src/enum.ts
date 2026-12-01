@@ -1484,3 +1484,11 @@ export const ServerFeatureLevelSchema = z
     id: 'ServerFeatureLevel',
     ...asIntegerEnum(ServerFeatureLevel),
   });
+
+/** How the photos of a section of a search in every way match its text */
+export enum SearchMatch {
+  /** the text is in the photo (OCR), its file name or description */
+  Text = 'text',
+  /** the photo shows what the text describes (smart search) */
+  Visual = 'visual',
+}

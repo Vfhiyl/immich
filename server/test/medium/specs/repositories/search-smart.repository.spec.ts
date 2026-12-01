@@ -1,5 +1,5 @@
 import { Kysely, sql } from 'kysely';
-import { AssetVisibility, VectorIndex } from 'src/enum.js';
+import { AssetVisibility, SearchMatch, VectorIndex } from 'src/enum.js';
 import { setVectorSearch } from 'src/repositories/database.repository.js';
 import { LoggingRepository } from 'src/repositories/logging.repository.js';
 import { SMART_SEARCH_CUTOFF, SMART_SEARCH_DEBIAS, SearchRepository } from 'src/repositories/search.repository.js';
@@ -291,4 +291,96 @@ describe('smart search', () => {
       expect(atOnce.length).toBeGreaterThanOrEqual(30);
     }, 180_000);
   });
+});
+
+// 30 photos of the query among 2,000; the text "kite" in 3 of them and in 4 others, by OCR, file name or description
+const kiteLibrary = async () => {
+  const { db, user, sut } = await setup(2030, (index) => (index < 30 ? near(index + 1) : embedding(index + 1000)));
+  const ids = await db
+    .selectFrom('smart_search')
+    .select('assetId')
+    .orderBy(sql`embedding <=> ${embedding(QUERY)}::vector`)
+    .execute();
+  const [visual0, visual1, visual2] = ids.slice(0, 3).map(({ assetId }) => assetId);
+  const others = ids.slice(-4).map(({ assetId }) => assetId);
+  await db
+    .insertInto('ocr_search')
+    .values([
+      { assetId: visual0, text: 'a red kite festival' },
+      { assetId: others[0], text: 'kite' },
+      { assetId: others[1], text: 'shop opening hours' },
+    ])
+    .execute();
+  await db
+    .updateTable('asset')
+    .set({ originalFileName: 'my-KITE.jpg' })
+    .where('id', 'in', [visual1, others[2]])
+    .execute();
+  await db
+    .updateTable('asset_exif')
+    .set({ description: 'Flying a kite' })
+    .where('assetId', 'in', [visual2, others[3]])
+    .execute();
+  const text = [visual0, visual1, visual2, others[0], others[2], others[3]];
+  return { user, sut, text };
+};
+const searchKite = (sut: SearchRepository, userId: string, page: number, size: number, withEmbedding = true) =>
+  sut.searchAll(
+    { page, size },
+    {
+      userIds: [userId],
+      text: 'kite',
+      embedding: withEmbedding ? embedding(QUERY) : undefined,
+      visibility: AssetVisibility.Timeline,
+      withExif: true,
+    },
+  );
+
+describe('search in every way', () => {
+  it('should show the photos with the text first, then those the text describes, apart', async () => {
+    const { user, sut, text } = await kiteLibrary();
+
+    const result = await searchKite(sut, user.id, 1, 250);
+
+    expect(result.sections[0]).toEqual({ match: SearchMatch.Text, count: 6 });
+    expect(new Set(result.items.slice(0, 6).map(({ id }) => id))).toEqual(new Set(text));
+    expect(result.sections[1].match).toBe(SearchMatch.Visual);
+    expect(result.sections[1].count).toBeGreaterThanOrEqual(27);
+    expect(result.items).toHaveLength(6 + result.sections[1].count);
+    expect(new Set(result.items.map(({ id }) => id)).size).toBe(result.items.length);
+    expect(result.hasNextPage).toBe(false);
+    expect(result.items[0].exifInfo).toBeDefined();
+  }, 180_000);
+
+  it('should show only the photos with the text without an embedding (a quoted text)', async () => {
+    const { user, sut, text } = await kiteLibrary();
+
+    const result = await searchKite(sut, user.id, 1, 250, false);
+
+    expect(result.sections).toEqual([{ match: SearchMatch.Text, count: 6 }]);
+    expect(new Set(result.items.map(({ id }) => id))).toEqual(new Set(text));
+  }, 180_000);
+
+  it('should show the same photos and sections page by page as at once', async () => {
+    const { user, sut } = await kiteLibrary();
+    const byPage = async (size: number) => {
+      const ids: string[] = [];
+      const sections = new Map<SearchMatch, number>();
+      for (let page = 1; ; page++) {
+        const result = await searchKite(sut, user.id, page, size);
+        ids.push(...result.items.map(({ id }) => id));
+        for (const { match, count } of result.sections) {
+          sections.set(match, (sections.get(match) ?? 0) + count);
+        }
+        if (!result.hasNextPage) {
+          return { ids, sections };
+        }
+      }
+    };
+
+    const atOnce = await byPage(250);
+    expect(await byPage(4)).toEqual(atOnce);
+    expect(await byPage(6)).toEqual(atOnce);
+    expect(await byPage(7)).toEqual(atOnce);
+  }, 180_000);
 });

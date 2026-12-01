@@ -425,6 +425,63 @@ set
 where
   s."assetId" = any ($3::uuid[])
 
+-- SearchRepository.searchAll
+begin
+select
+  count(*) as "count"
+from
+  "asset"
+where
+  "asset"."visibility" != $1
+  and "asset"."ownerId" = any ($2::uuid[])
+  and "asset"."deletedAt" is null
+  and (
+    f_unaccent (asset."originalFileName") ilike '%' || f_unaccent ($3) || '%'
+    or exists (
+      select
+      from
+        asset_exif e
+      where
+        e."assetId" = asset.id
+        and f_unaccent (e.description) ilike '%' || f_unaccent ($4) || '%'
+    )
+    or exists (
+      select
+      from
+        ocr_search o
+      where
+        o."assetId" = asset.id
+        and f_unaccent (o.text) %>> f_unaccent ($5)
+    )
+  )
+set
+  local enable_indexscan = off
+select
+  reltuples as rows,
+  biases."meanBias",
+  biases."minBias"
+from
+  pg_class,
+  (
+    select
+      avg(bias) as "meanBias",
+      min(bias) as "minBias"
+    from
+      smart_search
+  ) biases
+where
+  oid = 'smart_search'::regclass
+select
+  avg(
+    (smart_search.embedding <=> $1) + $2 * coalesce(smart_search.bias, $3)
+  ) as mean,
+  stddev_pop(
+    (smart_search.embedding <=> $4) + $5 * coalesce(smart_search.bias, $6)
+  ) as deviation
+from
+  smart_search
+commit
+
 -- SearchRepository.getStates
 select distinct
   on ("state") "state"

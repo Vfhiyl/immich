@@ -155,6 +155,27 @@ describe(SearchController.name, () => {
       );
     });
 
+    describe('POST /search/all', () => {
+      it('should require a text', async () => {
+        const { status } = await request(ctx.getHttpServer()).post('/search/all').send({ query: '  ' });
+        expect(status).toBe(400);
+      });
+
+      it('should search with a text', async () => {
+        service.searchAll.mockResolvedValue({
+          albums: { total: 0, count: 0, items: [], facets: [] },
+          assets: { total: 0, count: 0, items: [], facets: [], nextPage: null, nextCursor: null },
+          sections: [],
+        });
+        const { status } = await request(ctx.getHttpServer()).post('/search/all').send({ query: 'kite' });
+        expect(status).toBe(200);
+        expect(service.searchAll).toHaveBeenCalledWith(
+          undefined,
+          expect.objectContaining({ query: 'kite', size: 100 }),
+        );
+      });
+    });
+
     describe('POST /search/random', () => {
       it('should reject if withStacked is not a boolean', async () => {
         const { status, body } = await request(ctx.getHttpServer())

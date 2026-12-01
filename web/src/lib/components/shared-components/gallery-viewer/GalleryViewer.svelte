@@ -46,6 +46,10 @@
     slidingWindowOffset?: number;
     arrowNavigation?: boolean;
     allowDeletion?: boolean;
+    /** whether this one shows the asset viewer and takes the shortcuts (one of several on a page: only one of them) */
+    withViewer?: boolean;
+    /** removes an asset the viewer archived or deleted from where the page keeps it (else from `assets`) */
+    onRemove?: (assetId: string) => void;
   };
 
   let {
@@ -61,6 +65,8 @@
     pageHeaderOffset = 0,
     arrowNavigation = true,
     allowDeletion = true,
+    withViewer = true,
+    onRemove,
   }: Props = $props();
 
   const navigationAssets = $derived(viewerAssets ?? assets);
@@ -222,7 +228,7 @@
 
   const shortcutList = $derived(
     (() => {
-      if (assetViewerManager.isViewing) {
+      if (assetViewerManager.isViewing || !withViewer) {
         return [];
       }
 
@@ -277,11 +283,15 @@
       case AssetAction.DELETE:
       case AssetAction.TRASH: {
         const nextAsset = assetCursor.nextAsset ?? assetCursor.previousAsset;
-        assets.splice(
-          assets.findIndex((currentAsset) => currentAsset.id === action.asset.id),
-          1,
-        );
-        if (assets.length === 0) {
+        if (onRemove) {
+          onRemove(action.asset.id);
+        } else {
+          assets.splice(
+            assets.findIndex((currentAsset) => currentAsset.id === action.asset.id),
+            1,
+          );
+        }
+        if ((onRemove ? navigationAssets : assets).length === 0) {
           return await goto(Route.photos());
         }
         if (nextAsset) {
@@ -368,7 +378,7 @@
 {/if}
 
 <!-- Overlay Asset Viewer -->
-{#if assetViewerManager.isViewing}
+{#if assetViewerManager.isViewing && withViewer}
   <Portal target="body">
     {#await import('#lib/components/asset-viewer/AssetViewer.svelte') then { default: AssetViewer }}
       <AssetViewer

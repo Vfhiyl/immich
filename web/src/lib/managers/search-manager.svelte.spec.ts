@@ -6,8 +6,16 @@ describe('SearchManager', () => {
     searchManager.reset();
   });
 
-  it('defaults to smart search', () => {
-    expect(searchManager.filter.queryType).toBe('smart');
+  it('defaults to a search in every way', () => {
+    expect(searchManager.filter.queryType).toBe('all');
+  });
+
+  it('reads and writes the text of a search in every way', () => {
+    searchManager.setQuery({ all: 'kite' });
+    expect(searchManager.filter).toMatchObject({ query: 'kite', queryType: 'all' });
+
+    searchManager.setQuery({ query: 'kite' });
+    expect(searchManager.filter).toMatchObject({ query: 'kite', queryType: 'smart' });
   });
 
   it('remembers the selected query type', () => {
@@ -30,6 +38,6 @@ describe('SearchManager', () => {
   it('ignores an invalid stored query type', () => {
     localStorage.setItem('searchQueryType', 'invalid');
     searchManager.reset();
-    expect(searchManager.filter.queryType).toBe('smart');
+    expect(searchManager.filter.queryType).toBe('all');
   });
 });

@@ -6,6 +6,7 @@ import {
   type SelectQueryBuilder,
   type Selectable,
   type ShallowDehydrateObject,
+  type SqlBool,
 } from 'kysely';
 import { InjectKysely } from 'nestjs-kysely';
 import z from 'zod';
@@ -13,7 +14,7 @@ import { columns } from 'src/database.js';
 import { DummyValue, GenerateSql } from 'src/decorators.js';
 import { MapAsset } from 'src/dtos/asset-response.dto.js';
 import { SearchFilter, SearchOrder } from 'src/dtos/search.dto.js';
-import { AssetStatus, AssetType, AssetVisibility, VectorIndex } from 'src/enum.js';
+import { AssetStatus, AssetType, AssetVisibility, SearchMatch, VectorIndex } from 'src/enum.js';
 import { setVectorSearch } from 'src/repositories/database.repository.js';
 import { DB } from 'src/schema/index.js';
 import { AssetExifTable } from 'src/schema/tables/asset-exif.table.js';
@@ -25,6 +26,7 @@ import {
   searchRandomV3Examples,
   searchSmartV3Examples,
   searchStatisticsV3Examples,
+  tokenizeForSearch,
   withExifInner,
   withSearchOrder,
 } from 'src/utils/database.js';
@@ -174,6 +176,13 @@ export type SmartSearchOptions = SearchDateOptions &
     /** Only the photos far more similar than most (a query by text, see SMART_SEARCH_CUTOFF) */
     cutOff?: boolean;
   };
+
+export type AllSearchOptions = Omit<SmartSearchOptions, 'embedding' | 'cutOff'> & {
+  /** the text to find in photos, their file names and descriptions */
+  text: string;
+  /** the embedding of the text, to find the photos it describes (none: only those with the text) */
+  embedding?: string;
+};
 
 export type LargeAssetSearchOptions = AssetSearchOptions & { minFileSize?: number };
 
@@ -346,6 +355,28 @@ const searchNearestByText = async (
       .slice(skip, skip + take + 1)
       .map(({ id }) => id as string);
   }
+};
+
+/**
+Whether a photo's text matches `text`, and how well (1 for the words as they are, else their similarity to the text of
+the photo, 0 to 1): the text in the photo (OCR, by words: as the search of text in photos), its file name or its
+description (the text in them: as their searches)
+*/
+const textMatch = (text: string) => {
+  const words = tokenizeForSearch(text).join(' ');
+  const like = sql`'%' || f_unaccent(${text}) || '%'`;
+  return {
+    matches: sql<SqlBool>`(
+      f_unaccent(asset."originalFileName") ilike ${like}
+      or exists (select from asset_exif e where e."assetId" = asset.id and f_unaccent(e.description) ilike ${like})
+      or exists (select from ocr_search o where o."assetId" = asset.id and f_unaccent(o.text) %>> f_unaccent(${words}))
+    )`,
+    rank: sql<number>`greatest(
+      (f_unaccent(asset."originalFileName") ilike ${like})::int,
+      (select (f_unaccent(e.description) ilike ${like})::int from asset_exif e where e."assetId" = asset.id),
+      (select strict_word_similarity(f_unaccent(${words}), f_unaccent(o.text)) from ocr_search o where o."assetId" = asset.id)
+    )`,
+  };
 };
 
 /** `items` in the order of `ids` */
@@ -698,6 +729,82 @@ export class SearchRepository {
   /** Forgets the bias of every photo, worked out against another model's bank (its embeddings changed) */
   async clearBias(): Promise<void> {
     await this.db.updateTable('smart_search').set({ bias: null }).execute();
+  }
+
+  /**
+  The photos of a search by text in every way (see SearchService.searchAll): those whose text matches (textMatch),
+  best first, then those within the cut-off of smart search by `embedding` (if given) that are not among them, as one
+  list paged by `pagination`, with the sections of the page
+  */
+  @GenerateSql({
+    params: [
+      { page: 1, size: 100 },
+      { text: DummyValue.STRING, embedding: DummyValue.VECTOR, userIds: [DummyValue.UUID], visibility: 'not-locked' },
+    ],
+  })
+  searchAll(pagination: SearchPaginationOptions, options: AllSearchOptions) {
+    if (!z.int().min(1).max(1000).safeParse(pagination.size).success) {
+      throw new Error(`Invalid value for 'size': ${pagination.size}`);
+    }
+    const skip = (pagination.page - 1) * pagination.size;
+    const take = pagination.size;
+    const { matches, rank } = textMatch(options.text);
+
+    // the ids by the filters alone (the columns of the assets, as their EXIF, once they are found)
+    const filtered = (trx: Kysely<DB>) => searchAssetBuilderLegacy(trx, { ...options, withExif: false });
+
+    return this.db.transaction().execute(async (trx) => {
+      const { count } = await filtered(trx)
+        .where(matches)
+        .select((eb) => eb.fn.countAll<number>().as('count'))
+        .executeTakeFirstOrThrow();
+      const texts = Number(count);
+      const textIds =
+        skip < texts
+          ? await filtered(trx)
+              .where(matches)
+              .select('asset.id')
+              .orderBy(rank, 'desc')
+              .orderBy('asset.fileCreatedAt', 'desc')
+              .orderBy('asset.id')
+              .limit(take)
+              .offset(skip)
+              .execute()
+          : [];
+      let hasNextPage = skip + take < texts;
+      let visualIds: string[] = [];
+      if (options.embedding && !hasNextPage) {
+        const visualTake = take - textIds.length;
+        await setVectorSearch(trx, VectorIndex.Clip, SMART_SEARCH_DEBIAS.candidates, { exact: true });
+        const ids = await searchNearestByText(
+          trx,
+          filtered(trx)
+            .innerJoin('smart_search', 'asset.id', 'smart_search.assetId')
+            .where((eb) => eb.not(matches)),
+          options.embedding,
+          { skip: Math.max(0, skip - texts), take: visualTake },
+        );
+        hasNextPage = ids.length > visualTake;
+        visualIds = ids.slice(0, visualTake);
+      }
+
+      const ids = [...textIds.map(({ id }) => id), ...visualIds];
+      const items =
+        ids.length === 0
+          ? []
+          : inOrder(
+              ids,
+              await searchAssetBuilderLegacy(trx, options)
+                .select(columns.searchAsset)
+                .where('asset.id', 'in', ids)
+                .execute(),
+            );
+      const sections = [
+        { match: SearchMatch.Text, count: textIds.length },
+        { match: SearchMatch.Visual, count: visualIds.length },
+      ].filter(({ count }) => count > 0);
+      return { items, hasNextPage, sections };
+    });
   }
 
   async getCountries(userIds: string[]): Promise<string[]> {

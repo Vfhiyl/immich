@@ -93,6 +93,8 @@ export const fallbackLocale = {
 };
 
 export enum QueryType {
+  /** the text in photos, their file names and descriptions, then what it describes (smart search), in sections */
+  ALL = 'all',
   SMART = 'smart',
   METADATA = 'metadata',
   DESCRIPTION = 'description',
@@ -101,6 +103,7 @@ export enum QueryType {
 }
 
 export const validQueryTypes = new Set([
+  QueryType.ALL,
   QueryType.SMART,
   QueryType.METADATA,
   QueryType.DESCRIPTION,

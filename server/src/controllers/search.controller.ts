@@ -9,6 +9,8 @@ import {
   MetadataSearchDto,
   PlacesResponseDto,
   RandomSearchDto,
+  SearchAllDto,
+  SearchAllResponseDto,
   SearchExploreResponseDto,
   SearchPeopleDto,
   SearchPlacesDto,
@@ -89,6 +91,19 @@ export class SearchController {
   })
   searchSmart(@Auth() auth: AuthDto, @Body() dto: SmartSearchDto): Promise<SearchResponseDto> {
     return this.service.searchSmart(auth, dto);
+  }
+
+  @Post('all')
+  @Authenticated({ permission: Permission.AssetRead })
+  @HttpCode(HttpStatus.OK)
+  @Endpoint({
+    summary: 'Search assets by text in every way',
+    description:
+      'The assets with the text in them (OCR), in their file name or description, then, with smart search, those the text describes, in sections.',
+    history: new HistoryBuilder().added('v3.4.2').alpha('v3.4.2'),
+  })
+  searchAll(@Auth() auth: AuthDto, @Body() dto: SearchAllDto): Promise<SearchAllResponseDto> {
+    return this.service.searchAll(auth, dto);
   }
 
   @Get('explore')

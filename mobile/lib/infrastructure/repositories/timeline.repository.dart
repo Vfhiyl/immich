@@ -229,6 +229,24 @@ class TimelineRepository extends DatabaseAccessor<Drift> with $TimelineRepositor
         origin: origin,
       );
 
+  /// The assets of `getAssets`, in the buckets of `buckets` (as they change), the first ones `getBuckets`
+  TimelineQuery fromAssetsInBuckets(
+    List<BaseAsset> Function() getAssets,
+    List<Bucket> Function() getBuckets,
+    Stream<List<Bucket>> buckets,
+    TimelineOrigin origin,
+  ) => (
+    bucketSource: () async* {
+      yield getBuckets();
+      yield* buckets;
+    },
+    assetSource: (offset, count) {
+      final assets = getAssets();
+      return Future.value(assets.skip(offset).take(count).toList(growable: false));
+    },
+    origin: origin,
+  );
+
   TimelineQuery fromAssetsWithBuckets(List<BaseAsset> assets, TimelineOrigin origin) {
     // Sort assets by date descending and group by day
     final sorted = List<BaseAsset>.from(assets)..sort((a, b) => b.createdAt.compareTo(a.createdAt));
