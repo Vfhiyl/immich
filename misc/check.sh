@@ -210,6 +210,8 @@ native() {
   local output="${IMMICH_NATIVE_WORK:-$HOME/.cache/immich-native}/output"
   "$repo/native/build.sh" "$output"
   "$server/bin/install-native" "$output" "$repo"
+  # the ffmpeg of Immich's images (jellyfin-ffmpeg), which the server then runs
+  IMMICH_FFMPEG_CACHE="$HOME/.cache/immich-ffmpeg" "$server/bin/install-ffmpeg"
 }
 
 server_build() { cd "$server" && "$(bin "$server" nest)" build; }

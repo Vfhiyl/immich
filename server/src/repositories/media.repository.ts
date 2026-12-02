@@ -3,7 +3,7 @@ import { ExifDateTime, WriteTags, exiftool } from 'exiftool-vendored';
 import ffmpeg, { FfprobeData, FfprobeStream } from 'fluent-ffmpeg';
 import { camelCase, upperFirst } from 'lodash-es';
 import { Duration } from 'luxon';
-import { spawn } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import fs from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -554,6 +554,24 @@ export class MediaRepository {
           bitrate: this.parseInt(stream.bit_rate),
         })),
     };
+  }
+
+  /** The ffmpeg on PATH: the first line of its version, and the names of its filters (null: none runs) */
+  async getFfmpeg(): Promise<{ version: string; filters: Set<string> } | null> {
+    const run = (args: string[]) =>
+      new Promise<string>((resolve, reject) =>
+        execFile('ffmpeg', ['-hide_banner', ...args], { maxBuffer: 16 * 1024 * 1024 }, (error, stdout) =>
+          error ? reject(error) : resolve(stdout),
+        ),
+      );
+    try {
+      const [version, filters] = await Promise.all([run(['-version']), run(['-filters'])]);
+      // (as " .S tonemapx  V->V  SIMD optimized HDR to SDR tonemapping", after a legend of its flags)
+      const names = filters.split('\n').flatMap((line) => /^ [.A-Z|]{2,3} (\S+) /.exec(line)?.[1] ?? []);
+      return { version: version.split('\n', 1)[0].replace(/^ffmpeg version /, ''), filters: new Set(names) };
+    } catch {
+      return null;
+    }
   }
 
   /**

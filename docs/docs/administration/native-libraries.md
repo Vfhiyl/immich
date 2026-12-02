@@ -19,9 +19,22 @@ server/bin/install-native immich-native-<release>-linux-x64.tar.gz
 
 or build it from source with `native/build.sh` (see `native/LIBRARIES.md`). The server does not start without them.
 
+## ffmpeg
+
+Videos are read, transcoded and given their previews by ffmpeg. Immich's images have **jellyfin-ffmpeg** (FFmpeg with Jellyfin's changes): among them `tonemapx`, which the server uses to turn HDR video (as phones film it, HLG or Dolby Vision, and HDR10) into the colours of an ordinary screen. Without Docker, install the same version, as the static build Jellyfin publishes with it (it depends on nothing but glibc 2.28, Linux x64 only), after `pnpm install`:
+
+```bash
+server/bin/install-ffmpeg            # downloads it from Jellyfin's release
+server/bin/install-ffmpeg ARCHIVE    # or jellyfin-ffmpeg_<version>_portable_linux64-gpl.tar.xz, downloaded before
+```
+
+It checks the SHA-256 of the archive and puts `ffmpeg` and `ffprobe` in `server/native/ffmpeg`, which the server then runs rather than those on `PATH`: the same program as in the images, for the same previews and videos. The version is the one of Immich's images (`immich-app/base-images`), updated with them.
+
+Without it, the server runs the ffmpeg on `PATH` (the system's, for instance), and says so when it starts if that is not jellyfin-ffmpeg: without `tonemapx` it tone maps HDR video with FFmpeg's own filters `zscale` and `tonemap`, more slowly, its colours set to come close to those of `tonemapx`; an ffmpeg with neither makes the previews and videos of HDR video with washed out colours. Hardware acceleration uses filters and devices of jellyfin-ffmpeg too; the drivers of the devices (such as Intel's media driver or NVIDIA's) are the machine's either way.
+
 ## Patents and licences
 
-The libraries include a decoder of HEVC (FFmpeg's, only that part of FFmpeg), which HEIC photos need. HEVC is covered by patents in some countries. **Whoever deploys the server is responsible for what their use of it requires**; this project provides the program and its code. The libraries keep their licences (several are LGPL); the archive lists their sources and includes our patches, so that they can be built again.
+The libraries include a decoder of HEVC (FFmpeg's, only that part of FFmpeg), which HEIC photos need; jellyfin-ffmpeg includes encoders and decoders of HEVC, H.264 and AAC among others (its licence is the GPL, version 3). HEVC is covered by patents in some countries. **Whoever deploys the server is responsible for what their use of it requires**; this project provides the program and its code. The libraries keep their licences (several are LGPL); the archive lists their sources and includes our patches, so that they can be built again.
 
 ## Previews of very long images
 

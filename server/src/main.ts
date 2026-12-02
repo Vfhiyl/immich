@@ -1,6 +1,7 @@
 import { Kysely, sql } from 'kysely';
 import { CommandFactory } from 'nest-commander';
 import { ChildProcess, fork } from 'node:child_process';
+import { existsSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { Worker } from 'node:worker_threads';
 import { PostgresError } from 'postgres';
@@ -187,7 +188,19 @@ class Workers {
   }
 }
 
+/**
+The ffmpeg and ffprobe installed with the server (server/bin/install-ffmpeg: jellyfin-ffmpeg, as in Immich's images),
+if any, before those on PATH, for every process of the server and the programs it runs
+*/
+const preferInstalledFfmpeg = () => {
+  const directory = join(dirname(import.meta.filename), '../native/ffmpeg');
+  if (existsSync(join(directory, 'ffmpeg'))) {
+    process.env.PATH = [directory, process.env.PATH].filter(Boolean).join(':');
+  }
+};
+
 async function main() {
+  preferInstalledFfmpeg();
   const immichApp = process.argv[2];
   if (immichApp) {
     process.argv.splice(2, 1);

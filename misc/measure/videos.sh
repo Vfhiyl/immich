@@ -2,9 +2,12 @@
 # misc/measure/videos.sh [FILE...]: the peak memory of ffmpeg with the server's commands (transcoding with 1 and 4
 # threads, picking the frame of the preview) on each video (by default those of the test assets), against what the
 # server estimates (server/src/utils/memory-estimate.ts); fails when a measure is above its estimate.
-# Needs the server built (server/dist) and ffmpeg.
+# Needs the server built (server/dist) and ffmpeg: the one the server runs (server/bin/install-ffmpeg) if installed.
 set -euo pipefail
 repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+if [[ -x "$repo/server/native/ffmpeg/ffmpeg" ]]; then
+  PATH="$repo/server/native/ffmpeg:$PATH"
+fi
 here="$repo/misc/measure"
 if [[ $# -eq 0 ]]; then
   mapfile -t files < <(find "$repo/e2e/test-assets/videos" -type f | sort)

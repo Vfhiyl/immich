@@ -18,6 +18,7 @@ import {
   Colorspace,
   ExifOrientation,
   ImageFormat,
+  ImmichWorker,
   JobName,
   JobStatus,
   RawExtractedFormat,
@@ -30,6 +31,7 @@ import {
 } from 'src/enum.js';
 import { MediaService } from 'src/services/media.service.js';
 import type { AudioStreamInfo, Bitmap, JobCounts, RawImageInfo, VideoFormat, VideoStreamInfo } from 'src/types.js';
+import { setSoftwareToneMapper } from 'src/utils/media.js';
 import { AdmissionPriority } from 'src/utils/memory-admission.js';
 import { AssetFaceFactory } from 'test/factories/asset-face.factory.js';
 import { AssetFactory } from 'test/factories/asset.factory.js';
@@ -62,8 +64,60 @@ describe(MediaService.name, () => {
     ({ sut, mocks } = newTestService(MediaService));
   });
 
+  /** The filters of the preview of an HDR video */
+  const hdrThumbnailFilters = async () => {
+    const asset = AssetFactory.from({ type: AssetType.Video, originalPath: '/original/path.ext' }).exif().build();
+    mocks.assetJob.getForGenerateThumbnailJob.mockResolvedValue({
+      ...getForGenerateThumbnail(asset),
+      ...probeStub.videoStreamHDR,
+    });
+    await sut.handleGenerateThumbnails({ id: asset.id });
+    const options = mocks.media.transcode.mock.calls[0][2].outputOptions;
+    return options[options.indexOf('-vf') + 1];
+  };
+
   it('should be defined', () => {
     expect(sut).toBeDefined();
+  });
+
+  describe('onFfmpegBootstrap', () => {
+    afterEach(() => setSoftwareToneMapper('tonemapx'));
+
+    it("should tone map with jellyfin-ffmpeg's tonemapx, and say nothing", async () => {
+      mocks.config.getWorker.mockReturnValue(ImmichWorker.Microservices);
+
+      await sut.onFfmpegBootstrap();
+
+      expect(await hdrThumbnailFilters()).toContain(',tonemapx=tonemap=hable:');
+      expect(mocks.logger.warn).not.toHaveBeenCalled();
+    });
+
+    it("should tone map with FFmpeg's own filters without tonemapx, and tell", async () => {
+      mocks.config.getWorker.mockReturnValue(ImmichWorker.Microservices);
+      mocks.media.getFfmpeg.mockResolvedValue({ version: '6.1.1-3ubuntu5', filters: new Set(['zscale', 'tonemap']) });
+
+      await sut.onFfmpegBootstrap();
+
+      const filters = await hdrThumbnailFilters();
+      expect(filters).not.toContain('tonemapx');
+      expect(filters).toContain(
+        ',zscale=t=linear:npl=150,format=gbrpf32le,tonemap=hable:desat=0,zscale=p=bt709:t=bt709:m=bt709:r=pc,format=yuv420p',
+      );
+      expect(mocks.logger.warn).toHaveBeenCalledWith(expect.stringContaining('6.1.1-3ubuntu5 has no tonemapx'));
+    });
+
+    it('should still make the thumbnail of an HDR video with an ffmpeg that cannot tone map', async () => {
+      mocks.config.getWorker.mockReturnValue(ImmichWorker.Api);
+      mocks.media.getFfmpeg.mockResolvedValue({ version: '6.1.1', filters: new Set(['scale']) });
+
+      await sut.onFfmpegBootstrap();
+
+      const filters = await hdrThumbnailFilters();
+      expect(filters).not.toMatch(/tonemap|zscale/);
+      expect(filters).toContain('format=yuv420p');
+      // (told once, by the background worker)
+      expect(mocks.logger.warn).not.toHaveBeenCalled();
+    });
   });
 
   // TODO these should all become medium tests of either the service or the repository.

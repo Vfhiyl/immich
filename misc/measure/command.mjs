@@ -2,12 +2,18 @@
 // a line (the output file left out): transcoding with THREADS threads, or picking the frame of its preview
 const root = new URL('../../server/', import.meta.url).pathname;
 const { MediaRepository } = await import(`${root}dist/repositories/media.repository.js`);
-const { BaseConfig, ThumbnailConfig } = await import(`${root}dist/utils/media.js`);
+const { BaseConfig, ThumbnailConfig, getSoftwareToneMapper, setSoftwareToneMapper } = await import(`${root}dist/utils/media.js`);
 const { defaults } = await import(`${root}dist/dtos/config.dto.js`);
 
 const quiet = { setContext() {}, verbose() {}, debug() {}, log() {}, warn() {}, error() {} };
 const [input, run] = process.argv.slice(2);
-const info = await new MediaRepository(quiet).probe(input);
+const media = new MediaRepository(quiet);
+// tone mapping as the server does with the ffmpeg on PATH (see MediaService.onFfmpegBootstrap)
+const ffmpeg = await media.getFfmpeg();
+if (ffmpeg) {
+  setSoftwareToneMapper(getSoftwareToneMapper(ffmpeg.filters));
+}
+const info = await media.probe(input);
 const [video] = info.videoStreams;
 const command =
   run === 'preview'

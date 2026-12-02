@@ -1,0 +1,44 @@
+#!/usr/bin/env bash
+# Installs the ffmpeg of Immich's images without them: jellyfin-ffmpeg (FFmpeg with Jellyfin's changes, among them the
+# tone mapping of HDR video the server uses), the version Immich's images install, as the static build Jellyfin
+# publishes with it, which needs nothing of the machine but glibc 2.28 (Linux x64 only). The server runs it rather than an
+# ffmpeg on PATH (see docs/docs/administration/native-libraries.md).
+#
+# Usage: install-ffmpeg [ARCHIVE]
+#   ARCHIVE  jellyfin-ffmpeg_<version>_portable_linux64-gpl.tar.xz of the release below (default: downloaded from
+#            Jellyfin's release, kept in $IMMICH_FFMPEG_CACHE if set); its SHA-256 is checked either way
+set -euo pipefail
+
+# as Immich's images (immich-app/base-images, server/packages/ffmpeg.json): updated with them
+VERSION=8.1.3-2
+SHA256=1df84d04c4322902dba81c290508cdf3d89524d210b9fe03154bea6c4e3bfbb6
+NAME="jellyfin-ffmpeg_${VERSION}_portable_linux64-gpl.tar.xz"
+URL="https://github.com/jellyfin/jellyfin-ffmpeg/releases/download/v${VERSION}/${NAME}"
+
+SERVER="$(cd "$(dirname "$0")/.." && pwd)"
+if [[ "$(uname -sm)" != "Linux x86_64" ]]; then
+  echo "This installs the build of jellyfin-ffmpeg for Linux x64 only" >&2
+  exit 1
+fi
+
+work="$(mktemp -d)"
+trap 'rm -rf "${work:?}"' EXIT
+archive="${1:-}"
+if [[ -z "$archive" ]]; then
+  archive="${IMMICH_FFMPEG_CACHE:-$work}/$NAME"
+  if [[ ! -f "$archive" ]]; then
+    mkdir -p "$(dirname "$archive")"
+    curl -fsSL --retry 3 -o "$archive.part" "$URL"
+    mv "$archive.part" "$archive"
+  fi
+fi
+if ! echo "$SHA256  $archive" | sha256sum -c --quiet - >/dev/null 2>&1; then
+  echo "$archive is not $NAME (its SHA-256 is not $SHA256)" >&2
+  exit 1
+fi
+
+tar -xJf "$archive" -C "$work" ffmpeg ffprobe
+"$work/ffmpeg" -hide_banner -filters | grep -q ' tonemapx ' || { echo "$NAME has no tonemapx" >&2; exit 1; }
+install -D -m 755 "$work/ffmpeg" "$SERVER/native/ffmpeg/ffmpeg"
+install -D -m 755 "$work/ffprobe" "$SERVER/native/ffmpeg/ffprobe"
+echo "Installed jellyfin-ffmpeg $VERSION in $SERVER/native/ffmpeg ($("$SERVER/native/ffmpeg/ffmpeg" -hide_banner -version | head -1))"

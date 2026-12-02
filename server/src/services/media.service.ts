@@ -52,7 +52,7 @@ import { tokenizeForSearch } from 'src/utils/database.js';
 import { DERIVED_MAX_RATIO, DERIVED_SIZE_RULE_VERSION } from 'src/utils/derived-size.js';
 import { checkFaceVisibility, checkOcrVisibility } from 'src/utils/editor.js';
 import { JobRetryLater } from 'src/utils/job-retry.js';
-import { BaseConfig, ThumbnailConfig } from 'src/utils/media.js';
+import { BaseConfig, ThumbnailConfig, getSoftwareToneMapper, setSoftwareToneMapper } from 'src/utils/media.js';
 import { AdmissionPriority } from 'src/utils/memory-admission.js';
 import { mimeTypes } from 'src/utils/mime-types.js';
 import { batched, clamp } from 'src/utils/misc.js';
@@ -80,6 +80,26 @@ export class MediaService extends BaseService {
   @OnEvent({ name: 'AppBootstrap', workers: [ImmichWorker.Microservices] })
   async onBootstrap() {
     this.videoInterfaces = await this.storageCore.getVideoInterfaces();
+  }
+
+  /**
+  How HDR video is tone mapped, by the filters of the ffmpeg in use (see SoftwareToneMapper), in every worker that runs
+  it; the background worker tells when it is not the one of Immich's images (jellyfin-ffmpeg)
+  */
+  @OnEvent({ name: 'AppBootstrap', workers: [ImmichWorker.Api, ImmichWorker.Microservices] })
+  async onFfmpegBootstrap() {
+    const ffmpeg = await this.mediaRepository.getFfmpeg();
+    const mapper = ffmpeg ? getSoftwareToneMapper(ffmpeg.filters) : 'tonemapx';
+    setSoftwareToneMapper(mapper);
+    if (this.configRepository.getWorker() !== ImmichWorker.Microservices || mapper === 'tonemapx') {
+      return;
+    }
+    const install = 'Install the ffmpeg of Immich (jellyfin-ffmpeg) with server/bin/install-ffmpeg';
+    this.logger.warn(
+      mapper === 'zscale'
+        ? `ffmpeg ${ffmpeg!.version} has no tonemapx (jellyfin-ffmpeg's): HDR videos are tone mapped with zscale and tonemap, more slowly. ${install}.`
+        : `ffmpeg ${ffmpeg!.version} can tone map no HDR video (it has neither tonemapx nor zscale): their thumbnails and transcoded videos have washed out colours. ${install}.`,
+    );
   }
 
   /**

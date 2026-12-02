@@ -67,6 +67,20 @@ export const getCodecString = (codec: VideoCodec, width: number, height: number,
   }
 };
 
+/**
+How HDR video is tone mapped on the CPU, by what the ffmpeg in use has (see MediaService.onFfmpegBootstrap): with
+jellyfin-ffmpeg's `tonemapx`, which Immich's images have (and server/bin/install-ffmpeg installs); else with FFmpeg's
+`zscale` and `tonemap`, as Immich did before it (slower, same colours); else not at all (the colours of HDR video washed
+out, but a thumbnail and a video still made)
+*/
+export type SoftwareToneMapper = 'tonemapx' | 'zscale' | 'none';
+let softwareToneMapper: SoftwareToneMapper = 'tonemapx';
+export const setSoftwareToneMapper = (mapper: SoftwareToneMapper) => {
+  softwareToneMapper = mapper;
+};
+export const getSoftwareToneMapper = (filters: Set<string>): SoftwareToneMapper =>
+  filters.has('tonemapx') ? 'tonemapx' : filters.has('zscale') && filters.has('tonemap') ? 'zscale' : 'none';
+
 export class BaseConfig implements VideoCodecSWConfig {
   readonly presets = ['veryslow', 'slower', 'slow', 'medium', 'fast', 'faster', 'veryfast', 'superfast', 'ultrafast'];
   protected constructor(
@@ -412,8 +426,28 @@ export class BaseConfig implements VideoCodecSWConfig {
     }
 
     const { primaries, transfer, matrix } = this.getColors();
-    const options = `tonemapx=tonemap=${this.config.tonemap}:desat=0:p=${primaries}:t=${transfer}:m=${matrix}:r=pc:peak=100:format=yuv420p`;
-    return [options];
+    switch (softwareToneMapper) {
+      case 'tonemapx': {
+        return [
+          `tonemapx=tonemap=${this.config.tonemap}:desat=0:p=${primaries}:t=${transfer}:m=${matrix}:r=pc:peak=100:format=yuv420p`,
+        ];
+      }
+      case 'zscale': {
+        // the nominal peak (nits) of linear light that comes closest to the pictures tonemapx makes with its peak of 100
+        // (measured on colour bars: within 1.5 levels of 255 for PQ, 6 for HLG, by mean difference, with hable)
+        const npl = videoStream.colorTransfer === ColorTransfer.AribStdB67 ? 400 : 150;
+        return [
+          `zscale=t=linear:npl=${npl}`,
+          'format=gbrpf32le',
+          `tonemap=${this.config.tonemap}:desat=0`,
+          `zscale=p=${primaries}:t=${transfer}:m=${matrix}:r=pc`,
+          'format=yuv420p',
+        ];
+      }
+      case 'none': {
+        return [];
+      }
+    }
   }
 
   getAudioEncoder(): string {

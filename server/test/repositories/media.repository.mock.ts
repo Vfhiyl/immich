@@ -17,6 +17,9 @@ export const newMediaRepositoryMock = (): Mocked<RepositoryInterface<MediaReposi
     shrinkImage: vitest.fn().mockResolvedValue({ data: Buffer.from(''), info: {} }),
     extract: vitest.fn().mockResolvedValue(null),
     probe: vitest.fn(),
+    getFfmpeg: vitest
+      .fn()
+      .mockResolvedValue({ version: '8.1.3-Jellyfin', filters: new Set(['tonemapx', 'zscale', 'tonemap']) }),
     probePackets: vitest.fn().mockResolvedValue({
       totalDuration: 0,
       packetCount: 0,
