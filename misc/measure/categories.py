@@ -118,21 +118,73 @@ def measure(scores, thresholds, y, mask, kinds: list[int], rng, seeds: np.ndarra
     }
 
 
-def main() -> None:
+# texts of the categories of browse-set.py, for zero-shot
+PROMPTS = {
+    "beach": "a photo of a beach",
+    "mountain": "a photo of mountains",
+    "snow": "a photo of snow",
+    "forest": "a photo of a forest",
+    "lake or river": "a photo of a lake or a river",
+    "city street": "a photo of a city street",
+    "garden": "a photo of a garden",
+    "countryside": "a photo of fields in the countryside",
+    "desert": "a photo of a desert",
+    "temple": "a photo of a temple",
+    "amusement park": "a photo of an amusement park",
+    "stadium": "a photo of a stadium",
+    "document": "a scanned document",
+    "receipt": "a photo of a receipt",
+    "identity document": "a photo of an identity card",
+    "screenshot": "a screenshot of a phone",
+}
+
+
+def load() -> tuple[list[str], list[str], np.ndarray, np.ndarray, list[str]]:
+    """The photos, the categories, labels (photos x categories: 1 of it, 0 not), the mask of those measured, prompts"""
+    if "MEASURE_SET" in os.environ:
+        # a set of browse-set.py, in place of COCO
+        root = Path(os.environ["MEASURE_SET"])
+        cutoff.COCO, cutoff.CACHE = root, root / "embeddings"
+        labels = json.loads((root / "labels.json").read_text())
+        files, kinds = labels["files"], sorted(labels["categories"])
+        y, mask = np.zeros((len(files), len(kinds))), np.ones((len(files), len(kinds)))
+        for c, kind in enumerate(kinds):
+            y[labels["categories"][kind]["positive"], c] = 1
+            mask[labels["categories"][kind]["ignore"], c] = 0
+        return files, kinds, y, mask, [PROMPTS[kind] for kind in kinds]
     # a photo of a category: one of its objects takes at least this share of it (smaller ones left out)
     cutoff.MIN_AREA = float(os.environ.get("MEASURE_SUBJECT", "0.02"))
     files, relevant, present = cutoff.load_coco()
     kinds = sorted(relevant)
-    n = len(files)
-    y = np.zeros((n, len(kinds)))
-    mask = np.ones((n, len(kinds)))
+    y, mask = np.zeros((len(files), len(kinds))), np.ones((len(files), len(kinds)))
     for c, kind in enumerate(kinds):
         y[list(relevant[kind]), c] = 1
         mask[list(present[kind] - relevant[kind]), c] = 0
-    measured = [c for c, kind in enumerate(kinds) if len(relevant[kind]) >= MIN_PHOTOS]
+    return files, kinds, y, mask, [f"a photo of a {kind}" for kind in kinds]
+
+
+def extend(model: str, files: list[str]) -> None:
+    """The embeddings of the photos added to a set since they were made (at its end), with those made before"""
+    path = cutoff.CACHE / f"{model}.images.npy"
+    if not path.exists() or len(np.load(path, mmap_mode="r")) >= len(files):
+        return
+    made = np.load(path)
+    service = cutoff.measure.Service({"MACHINE_LEARNING_PRELOAD__CLIP__VISUAL": model})
+    try:
+        photos = [(cutoff.COCO / "val2017" / name).read_bytes() for name in files[len(made) :]]
+        added = cutoff.embed(service, model, "clip-visual", photos, threads=8)
+    finally:
+        service.stop()
+    np.save(path, np.concatenate([made, added]))
+
+
+def main() -> None:
+    files, kinds, y, mask, prompts = load()
+    n = len(files)
+    measured = [c for c in range(len(kinds)) if y[:, c].sum() >= MIN_PHOTOS]
     report = {}
     for model in sys.argv[1:] or ["ViT-B-16-SigLIP2__webli", "ViT-B-32__openai"]:
-        prompts = [f"a photo of a {kind}" for kind in kinds]
+        extend(model, files)
         images, texts = cutoff.embeddings(model, files, prompts)
         zero = images @ texts.T
         rows: dict[str, list] = {}
