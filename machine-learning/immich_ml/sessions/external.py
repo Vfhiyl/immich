@@ -10,6 +10,9 @@ data it maps the weights instead (1.1 GB, the largest weight as it saves the gra
 (ModelProto.graph = 7, GraphProto.initializer = 5) whose bytes are in TensorProto.raw_data (9) move to the file, with
 external_data (13: location, offset, length) and data_location (14) = EXTERNAL (1). The rest of the model is copied
 as it is: tensors of subgraphs, or written as typed fields rather than raw bytes, stay inside, which is still valid.
+Weights already external (large models are published so: SigLIP2 ViT-L, SO400M, a file for each weight beside the
+model) are copied to the file too, read through a mapping of theirs: their locations are relative to the model, which
+the copy is not beside.
 """
 
 import mmap
@@ -86,27 +89,63 @@ def _entry(key: str, value: str) -> bytes:
     return _message(_TENSOR_EXTERNAL_DATA, _message(1, key.encode()) + _message(2, value.encode()))
 
 
-def _external_tensor(buffer: mmap.mmap, start: int, end: int, data: BinaryIO) -> bytes | None:
+def _external_tensor(buffer: mmap.mmap, start: int, end: int, data: BinaryIO, directory: Path) -> bytes | None:
     """The tensor in buffer[start:end] with its raw bytes moved to `data`, or None to keep it as it is"""
     fields = list(_fields(buffer, start, end))
     if any(number in (_TENSOR_EXTERNAL_DATA, _TENSOR_DATA_LOCATION) for number, *_ in fields):
-        return None  # external already
+        return _moved_tensor(buffer, fields, data, directory)
     raw = next(((s, e) for number, wire, _, s, e in fields if number == _TENSOR_RAW_DATA and wire == 2), None)
     if raw is None or raw[1] - raw[0] < MIN_BYTES:
         return None
+    offset = _append(data, memoryview(buffer)[raw[0] : raw[1]])
+    kept = b"".join(buffer[f:e] for number, _, f, _, e in fields if number != _TENSOR_RAW_DATA)
+    return kept + _location(offset, raw[1] - raw[0])
+
+
+def _append(data: BinaryIO, payload: memoryview) -> int:
+    """Writes `payload` to `data` at the next aligned offset; returns the offset"""
     offset = data.tell()
     offset += -offset % ALIGNMENT
     data.seek(offset)
-    data.write(memoryview(buffer)[raw[0] : raw[1]])
-    kept = b"".join(buffer[f:e] for number, _, f, _, e in fields if number != _TENSOR_RAW_DATA)
+    data.write(payload)
+    return offset
+
+
+def _location(offset: int, length: int) -> bytes:
     return (
-        kept
-        + _entry("location", LOCATION)
+        _entry("location", LOCATION)
         + _entry("offset", str(offset))
-        + _entry("length", str(raw[1] - raw[0]))
+        + _entry("length", str(length))
         + _encode_varint(_TENSOR_DATA_LOCATION << 3)
         + _encode_varint(_EXTERNAL)
     )
+
+
+def _moved_tensor(
+    buffer: mmap.mmap, fields: list[tuple[int, int, int, int, int]], data: BinaryIO, directory: Path
+) -> bytes:
+    """A tensor whose bytes are in a file beside `directory`'s model, with them copied to `data`"""
+    entries: dict[str, str] = {}
+    for number, wire, _, start, end in fields:
+        if number == _TENSOR_EXTERNAL_DATA and wire == _LENGTH_DELIMITED:
+            pair = {n: bytes(buffer[s:e]).decode() for n, _, _, s, e in _fields(buffer, start, end)}
+            entries[pair.get(1, "")] = pair.get(2, "")
+    location = Path(entries.get("location", ""))
+    if not location.parts or location.is_absolute() or ".." in location.parts:
+        raise DecodeError(f"external data outside the model: {location}")
+    path = directory / location
+    if not path.is_file():
+        raise DecodeError(f"external data missing: {location}")  # (a download cut short)
+    start = int(entries.get("offset", "0"))
+    with path.open("rb") as file, mmap.mmap(file.fileno(), 0, access=mmap.ACCESS_READ) as source:
+        length = int(entries["length"]) if "length" in entries else len(source) - start
+        if start + length > len(source):
+            raise DecodeError(f"external data cut short: {location}")
+        offset = _append(data, memoryview(source)[start : start + length])
+    kept = b"".join(
+        buffer[f:e] for number, _, f, _, e in fields if number not in (_TENSOR_EXTERNAL_DATA, _TENSOR_DATA_LOCATION)
+    )
+    return kept + _location(offset, length)
 
 
 def externalize(source: Path, destination: Path) -> Path:
@@ -128,7 +167,7 @@ def externalize(source: Path, destination: Path) -> Path:
             graph = bytearray()
             for g_number, g_wire, g_field_start, g_start, g_end in _fields(buffer, start, end):
                 tensor = (
-                    _external_tensor(buffer, g_start, g_end, data)
+                    _external_tensor(buffer, g_start, g_end, data, source.parent)
                     if g_number == _GRAPH_INITIALIZER and g_wire == _LENGTH_DELIMITED
                     else None
                 )

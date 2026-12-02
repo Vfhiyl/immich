@@ -866,10 +866,38 @@ class TestExternalWeights:
         actual = ort.InferenceSession(converted.as_posix()).run(None, {"input": x})[0]
         assert np.array_equal(expected, actual)
 
-        # what is external already stays so (converted again, nothing moves)
+        # what is external already is copied too: its location is relative to the model, which the copy is not beside
         again = externalize(converted, tmp_path / "again")
-        assert (tmp_path / "again" / "model.onnx.data").stat().st_size == 0
-        assert onnx.load(again.as_posix(), load_external_data=False).graph.initializer[0].external_data
+        assert (tmp_path / "again" / "model.onnx.data").stat().st_size >= 64 * 64 * 4
+        assert np.array_equal(expected, ort.InferenceSession(again.as_posix()).run(None, {"input": x})[0])
+
+    def test_copies_the_weights_of_a_model_published_with_a_file_for_each(self, tmp_path: Path) -> None:
+        import onnx
+
+        # as SigLIP2 ViT-L and SO400M are published: a file for each weight beside the model
+        source = self.model(tmp_path / "download")
+        model = onnx.load(source.as_posix())
+        onnx.save(model, source.as_posix(), save_as_external_data=True, all_tensors_to_one_file=False, size_threshold=0)
+        assert len(list((tmp_path / "download").iterdir())) == 3
+
+        converted = externalize(source, tmp_path / "download" / "prepared" / "source")
+
+        x = np.random.default_rng(1).random((3, 64), dtype=np.float32)
+        expected = ort.InferenceSession(source.as_posix()).run(None, {"input": x})[0]
+        actual = ort.InferenceSession(converted.as_posix()).run(None, {"input": x})[0]
+        assert np.array_equal(expected, actual)
+        locations = {
+            entry.value
+            for tensor in onnx.load(converted.as_posix(), load_external_data=False).graph.initializer
+            for entry in tensor.external_data
+            if entry.key == "location"
+        }
+        assert locations == {"model.onnx.data"}
+
+        # a file of a weight missing (a download cut short): not a model
+        (tmp_path / "download" / "large").unlink()
+        with pytest.raises(DecodeError):
+            externalize(source, tmp_path / "out")
 
     def test_tells_what_is_not_a_model(self, tmp_path: Path) -> None:
         cut = tmp_path / "cut.onnx"
