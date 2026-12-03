@@ -3,8 +3,9 @@ import { PHOTO_CATEGORIES, getPhotoCategories, hasPhotoCategories } from 'src/ut
 import { headDirection } from 'test/fixtures/photo-category.stub.js';
 
 describe('photo categories', () => {
-  it.each(Object.keys(PHOTO_CATEGORY_HEADS))('should have a head of each category for %s', (model) => {
-    expect(Object.keys(PHOTO_CATEGORY_HEADS[model].categories).toSorted()).toEqual([...PHOTO_CATEGORIES].toSorted());
+  it.each(Object.keys(PHOTO_CATEGORY_HEADS))('should have heads of categories only for %s', (model) => {
+    // (some of the categories each: those it tells well enough)
+    expect(PHOTO_CATEGORIES).toEqual(expect.arrayContaining(Object.keys(PHOTO_CATEGORY_HEADS[model].categories)));
     expect(hasPhotoCategories(model)).toBe(true);
   });
 

@@ -3,8 +3,9 @@ import { PHOTO_CATEGORY_HEADS, type PhotoCategoryHead } from 'src/utils/photo-ca
 /**
 The categories photos are browsed by (a cat, fireworks, a screenshot, a receipt), told from the image embedding of
 smart search by a small head for each (a logistic regression, as Apple's Photos tells its own on a shared embedding):
-no other model run on the photos. The heads are trained for some models only (misc/measure/train-categories.py, on
-COCO, Open Images, Places365, documents and screenshots of phones); the photos of a model without them have none.
+no other model run on the photos. The heads are trained for some models only, of some categories each (misc/measure/train-categories.py, on photos
+of sources whose licences let them be shipped: Open Images' training split, CORD, DocLayNet, MobileViews, and photos
+made by synthetic.py); the photos of a model without them have none.
 Measured (misc/measure/categories.py): a category is listed in a library when LISTED_MINIMUM of its photos are above
 its threshold and one above that of being sure, which in libraries of 500 photos listed one with none of its photos
 in about 7% of them, rather than 37% without; only the categories that were told well enough are here (cos-design
@@ -20,7 +21,6 @@ export const PHOTO_CATEGORIES = Object.freeze([
   'waterfall',
   'snow',
   'swimming-pool',
-  'stadium',
   'train',
   'airplane',
   'boat',

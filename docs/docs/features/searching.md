@@ -22,9 +22,9 @@ Put the text in double quotes (`"opening hours"`) to search only the text of pho
 
 ## Browsing by category
 
-The explore page (web) and the library (app) list **Things**: the categories the photos of your timeline are of, such as cats, dogs, fireworks, waterfalls, snow, trains, cakes, the moon, and also screenshots, documents, receipts and identity documents. Only the categories with a few photos of them are listed, so what you see is what your library has; open one to see its photos by date.
+The explore page (web) and the library (app) list **Things**: the categories the photos of your timeline are of, such as cats, dogs, birds, babies, fireworks, waterfalls, snow, swimming pools, trains, boats, cakes, the moon, and also screenshots, documents, receipts and identity documents. Only the categories with a few photos of them are listed, so what you see is what your library has; open one to see its photos by date.
 
-The categories are told from the embedding smart search keeps for each photo, by a small classifier for each category; no other model runs on the photos. Classifiers are included for the default model (`ViT-B-32__openai`) and for `ViT-B-16-SigLIP2__webli`; with another model there are no categories. They can be wrong now and then: a category only lists photos, it never hides or moves them.
+The categories are told from the embedding smart search keeps for each photo, by a small classifier for each category; no other model runs on the photos. Classifiers are included for the default model (`ViT-B-32__openai`, without horses, which it mixes up with donkeys and cows) and for `ViT-B-16-SigLIP2__webli`; with another model there are no categories. They were trained only on photos whose licences allow it (Open Images' training photos, CORD receipts, DocLayNet pages, MobileViews screenshots) and on receipts, identity documents, pages and screenshots made for the purpose; nothing of your library is used to train them. They can be wrong now and then: a category only lists photos, it never hides or moves them.
 
 ## Advanced Search Filters
 
