@@ -105,16 +105,23 @@
     <div class="mt-2 mb-6" data-testid="explore-categories">
       <div class="flex justify-between">
         <p class="mb-4 font-medium dark:text-immich-dark-fg">{$t('things')}</p>
-        <a
-          href={Route.search({ type: AssetTypeEnum.Video })}
-          class="pe-4 text-sm font-medium hover:text-immich-primary dark:text-immich-dark-fg dark:hover:text-immich-dark-primary"
-          draggable="false">{$t('videos')}</a
-        >
+        <div class="flex gap-4 pe-4">
+          <a
+            href={Route.search({ type: AssetTypeEnum.Video })}
+            class="text-sm font-medium hover:text-immich-primary dark:text-immich-dark-fg dark:hover:text-immich-dark-primary"
+            draggable="false">{$t('videos')}</a
+          >
+          <a
+            href={Route.categories()}
+            class="text-sm font-medium hover:text-immich-primary dark:text-immich-dark-fg dark:hover:text-immich-dark-primary"
+            draggable="false">{$t('view_all')}</a
+          >
+        </div>
       </div>
       <SingleGridRow class="grid grid-flow-col grid-auto-fill-28 gap-x-4 md:grid-auto-fill-36">
         {#snippet children({ itemCount })}
           {#each data.categories.slice(0, itemCount) as item (item.category)}
-            <a class="relative" href={Route.search({ category: item.category })} draggable="false">
+            <a class="relative" href={Route.category({ category: item.category })} draggable="false">
               <div class="flex justify-center overflow-hidden rounded-xl brightness-75 filter">
                 <img
                   src={getAssetMediaUrl({ id: item.assetId, size: AssetMediaSize.Thumbnail })}

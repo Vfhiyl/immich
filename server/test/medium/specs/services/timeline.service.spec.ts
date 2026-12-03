@@ -29,6 +29,42 @@ beforeAll(async () => {
 
 describe(TimelineService.name, () => {
   describe('getTimeBuckets', () => {
+    it('should get the time buckets and assets of a category', async () => {
+      const { sut, ctx } = setup();
+      const { user } = await ctx.newUser();
+      const auth = factory.auth({ user });
+      const cats: string[] = [];
+      for (const [index, localDateTime] of [
+        new Date('1970-01-01'),
+        new Date('1970-02-10'),
+        new Date('1970-02-11'),
+      ].entries()) {
+        const { asset } = await ctx.newAsset({ ownerId: user.id, localDateTime });
+        await ctx.newExif({ assetId: asset.id, make: 'Canon' });
+        await ctx.database
+          .insertInto('smart_search')
+          .values({
+            assetId: asset.id,
+            embedding: `[${Array.from({ length: 512 }, () => 0.1).join(',')}]`,
+            categories: index < 2 ? ['cat'] : ['dog'],
+          })
+          .execute();
+        if (index < 2) {
+          cats.push(asset.id);
+        }
+      }
+
+      await expect(sut.getTimeBuckets(auth, { category: 'cat' })).resolves.toEqual(
+        expect.arrayContaining([
+          { timeBucket: '1970-02-01', count: 1 },
+          { timeBucket: '1970-01-01', count: 1 },
+        ]),
+      );
+      const january = JSON.parse(await sut.getTimeBucket(auth, { timeBucket: '1970-01-01', category: 'cat' }));
+      expect(january.id).toEqual([cats[0]]);
+      await expect(sut.getTimeBuckets(auth, { category: 'horse' })).resolves.toEqual([]);
+    });
+
     it('should get time buckets by month', async () => {
       const { sut, ctx } = setup();
       const { user } = await ctx.newUser();

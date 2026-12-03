@@ -7,7 +7,24 @@ Immich uses Postgres as its search database for both metadata and contextual CLI
 
 Contextual CLIP search is powered by the [VectorChord](https://github.com/tensorchord/VectorChord) extension, utilizing machine learning models like [CLIP](https://openai.com/research/clip) to provide relevant search results. This allows for freeform searches without requiring specific keywords in the image or video metadata.
 
-A search by text shows the photos that stand out for it: those whose similarity to the query is well above that of most of the library (three standard deviations above its mean over a sample), and at least the 20 nearest, rather than the whole library in order. Which similarity makes a photo relevant shifts from one query, language and model to another; this rule, on the scores of each query itself, was measured to fit the default model and SigLIP2, in English and Chinese, best of the rules tried. Searching by a photo still shows its nearest photos, page after page.
+A search by text shows the photos that stand out for it: those whose similarity to the query is well above that of most of the library (three standard deviations above its mean over a sample), rather than the whole library in order; when none stands out, there are no results. Which similarity makes a photo relevant shifts from one query, language and model to another; this rule, on the scores of each query itself, was measured to fit the default model and SigLIP2, in English and Chinese, best of the rules tried. Photos that come up for almost any query, such as cards of a big word, are taken down by how similar they are to common words in general. Searching by a photo still shows its nearest photos, page after page.
+
+For searches in Chinese, choose a multilingual model such as `ViT-B-16-SigLIP2__webli` in the settings: the default model was trained on English text only and finds little in Chinese.
+
+### Searching in every way
+
+By default ("All" in the search type), a text is searched in every way at once, in two sections:
+
+- **Containing the text**: the photos with the text in them (recognized by OCR, when it is enabled), in their file name or in their description, the best matches first;
+- **Showing what you described**: the photos smart search finds for it that are not already in the first section.
+
+Put the text in double quotes (`"opening hours"`) to search only the text of photos, as you would on Google Photos. Without smart search, only the first section is searched. The other search types (context, file name, description, path, OCR) are still in the menu of search types.
+
+## Browsing by category
+
+The explore page (web) and the library (app) list **Things**: the categories the photos of your timeline are of, such as cats, dogs, fireworks, waterfalls, snow, trains, cakes, the moon, and also screenshots, documents, receipts and identity documents. Only the categories with a few photos of them are listed, so what you see is what your library has; open one to see its photos by date.
+
+The categories are told from the embedding smart search keeps for each photo, by a small classifier for each category; no other model runs on the photos. Classifiers are included for the default model (`ViT-B-32__openai`) and for `ViT-B-16-SigLIP2__webli`; with another model there are no categories. They can be wrong now and then: a category only lists photos, it never hides or moves them.
 
 ## Advanced Search Filters
 

@@ -405,6 +405,18 @@ export function withTagId<O>(qb: SelectQueryBuilder<DB, 'asset', O>, tagId: stri
   );
 }
 
+/** Assets of a category (see PHOTO_CATEGORIES), as told from their smart search embedding */
+export function withCategory<O>(qb: SelectQueryBuilder<DB, 'asset', O>, category: string) {
+  return qb.where((eb) =>
+    eb.exists(
+      eb
+        .selectFrom('smart_search')
+        .whereRef('smart_search.assetId', '=', 'asset.id')
+        .where(sql<SqlBool>`smart_search.categories @> array[${category}]::varchar[]`),
+    ),
+  );
+}
+
 const isCJK = (c: number): boolean =>
   (c >= 0x4e_00 && c <= 0x9f_ff) ||
   (c >= 0xac_00 && c <= 0xd7_af) ||
@@ -541,16 +553,7 @@ export function searchAssetBuilderLegacy(kysely: Kysely<DB>, options: AssetSearc
     .$if(!!options.originalPath, (qb) =>
       qb.where(sql`f_unaccent(asset."originalPath")`, 'ilike', sql`'%' || f_unaccent(${options.originalPath}) || '%'`),
     )
-    .$if(!!options.category, (qb) =>
-      qb.where((eb) =>
-        eb.exists(
-          eb
-            .selectFrom('smart_search')
-            .whereRef('smart_search.assetId', '=', 'asset.id')
-            .where(sql<SqlBool>`smart_search.categories @> array[${options.category!}]::varchar[]`),
-        ),
-      ),
-    )
+    .$if(!!options.category, (qb) => withCategory(qb, options.category!))
     .$if(!!options.originalFileName, (qb) =>
       qb.where(
         sql`f_unaccent(asset."originalFileName")`,

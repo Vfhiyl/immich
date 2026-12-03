@@ -148,12 +148,19 @@ test.describe('search in every way', () => {
     await expect(section.getByText('Things')).toBeVisible();
     await section.getByText('Cats · 3').click();
 
-    await expect(page).toHaveURL(/\/search\?query=.*category/);
-    await expect(page.getByText('Things', { exact: true })).toBeVisible();
+    // a page of its own: its name, how many, its photos as a timeline
+    await expect(page).toHaveURL(/\/categories\/cat$/);
     await expect(page.getByText('Cats', { exact: true })).toBeVisible();
-    await expect(page.locator('[data-asset]')).toHaveCount(3);
+    await expect(page.getByText('3 items')).toBeVisible();
+    await expect(page.locator('[data-asset-id]')).toHaveCount(3);
     for (const id of cats) {
-      await expect(page.locator(`[data-asset="${id}"]`)).toBeVisible();
+      await expect(page.locator(`[data-asset-id="${id}"]`)).toBeVisible();
     }
+
+    // and all the categories
+    await page.goto('/explore');
+    await section.getByText('View all').click();
+    await expect(page).toHaveURL(/\/categories$/);
+    await expect(page.getByTestId('categories').getByText('Cats')).toBeVisible();
   });
 });

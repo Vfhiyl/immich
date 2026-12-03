@@ -56,6 +56,8 @@ export const Route = {
   // explore
   explore: () => '/explore',
   places: () => '/places',
+  categories: () => '/categories',
+  category: ({ category }: { category: string }) => `/categories/${encodeURIComponent(category)}`,
 
   // folders
   folders: (params?: { path?: string }) => '/folders' + asQueryString(params),

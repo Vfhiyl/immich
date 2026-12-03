@@ -44,6 +44,7 @@ import {
   removeUndefinedKeys,
   truncatedDate,
   unnest,
+  withCategory,
   withDefaultVisibility,
   withEdits,
   withExif,
@@ -97,6 +98,8 @@ interface AssetBuilderOptions {
   isDuplicate?: boolean;
   albumId?: string;
   tagId?: string;
+  /** assets of this category (see PHOTO_CATEGORIES) */
+  category?: string;
   personId?: string;
   userIds?: string[];
   withStacked?: boolean;
@@ -880,7 +883,8 @@ export class AssetRepository {
           .$if(options.isDuplicate !== undefined, (qb) =>
             qb.where('asset.duplicateId', options.isDuplicate ? 'is not' : 'is', null),
           )
-          .$if(!!options.tagId, (qb) => withTagId(qb, options.tagId!)),
+          .$if(!!options.tagId, (qb) => withTagId(qb, options.tagId!))
+          .$if(!!options.category, (qb) => withCategory(qb, options.category!)),
       )
       .selectFrom('asset')
       .select(sql<string>`("timeBucket" AT TIME ZONE 'UTC')::date::text`.as('timeBucket'))
@@ -1005,6 +1009,7 @@ export class AssetRepository {
           )
           .$if(!!options.isTrashed, (qb) => qb.where('asset.status', '!=', AssetStatus.Deleted))
           .$if(!!options.tagId, (qb) => withTagId(qb, options.tagId!))
+          .$if(!!options.category, (qb) => withCategory(qb, options.category!))
           .orderBy(
             options.orderBy === AssetOrderBy.CreatedAt
               ? sql`"createdAt"`
