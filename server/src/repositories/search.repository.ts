@@ -31,6 +31,7 @@ import {
   withSearchOrder,
 } from 'src/utils/database.js';
 import { paginationHelper, type PaginationOptions } from 'src/utils/pagination.js';
+import { LISTED_MINIMUM, getPhotoCategories } from 'src/utils/photo-categories.js';
 
 export interface SearchAssetIdOptions {
   checksum?: Buffer;
@@ -81,6 +82,8 @@ export interface SearchDateOptions {
 }
 
 export interface SearchPathOptions {
+  /** photos of this category (see PHOTO_CATEGORIES) */
+  category?: string;
   encodedVideoPath?: string;
   originalFileName?: string;
   originalPath?: string;
@@ -670,14 +673,76 @@ export class SearchRepository {
   async upsert(assetId: string, embedding: string, model?: string): Promise<void> {
     await this.db
       .insertInto('smart_search')
-      .values({ assetId, embedding, bias: null })
+      .values({ assetId, embedding, bias: null, categories: null, sureCategories: null })
       .onConflict((oc) =>
-        oc.column('assetId').doUpdateSet((eb) => ({ embedding: eb.ref('excluded.embedding'), bias: null })),
+        oc.column('assetId').doUpdateSet((eb) => ({
+          embedding: eb.ref('excluded.embedding'),
+          bias: null,
+          categories: null,
+          sureCategories: null,
+        })),
       )
       .execute();
-    if (model) {
-      await this.setBias(model, [assetId]);
+    if (!model) {
+      return;
     }
+    await this.setBias(model, [assetId]);
+    const categories = getPhotoCategories(model, embedding);
+    if (categories) {
+      await this.setCategories([{ assetId, ...categories }]);
+    }
+  }
+
+  /** Photos whose categories are not worked out yet, with their embeddings, `limit` of them */
+  @GenerateSql({ params: [500] })
+  getWithoutCategories(limit: number): Promise<Array<{ assetId: string; embedding: string }>> {
+    return this.db
+      .selectFrom('smart_search')
+      .select(['assetId', 'embedding'])
+      .where('categories', 'is', null)
+      .limit(limit)
+      .execute();
+  }
+
+  /** The categories of photos (see getPhotoCategories) */
+  async setCategories(rows: Array<{ assetId: string; categories: string[]; sureCategories: string[] }>): Promise<void> {
+    if (rows.length === 0) {
+      return;
+    }
+    await sql`
+      update smart_search s set categories = v.categories, "sureCategories" = v.sure
+      from jsonb_to_recordset(${JSON.stringify(rows.map(({ assetId, categories, sureCategories }) => ({ id: assetId, categories, sure: sureCategories })))}::text::jsonb)
+        as v(id uuid, categories varchar[], sure varchar[])
+      where s."assetId" = v.id
+    `.execute(this.db);
+  }
+
+  /** Forgets the categories of every photo, told from another model's embeddings */
+  async clearCategories(): Promise<void> {
+    await this.db.updateTable('smart_search').set({ categories: null, sureCategories: null }).execute();
+  }
+
+  /**
+  The categories of the photos of `userIds` in their timeline, as listed (LISTED_MINIMUM photos of it, one of them
+  surely of it): how many, and the latest of those surely of it, for a cover
+  */
+  @GenerateSql({ params: [[DummyValue.UUID]] })
+  async getCategories(userIds: string[]): Promise<Array<{ category: string; count: number; assetId: string }>> {
+    const { rows } = await sql<{ category: string; count: number; assetId: string }>`
+      select c.category, count(*)::int as count,
+        (array_agg(asset.id order by asset."fileCreatedAt" desc) filter (where c.category = any(s."sureCategories")))[1]
+          as "assetId"
+      from smart_search s
+      inner join asset on asset.id = s."assetId"
+      cross join lateral unnest(s.categories) as c(category)
+      where asset."ownerId" = any(${userIds}::uuid[])
+        and asset.visibility = ${AssetVisibility.Timeline}
+        and asset."deletedAt" is null
+      group by c.category
+      having count(*) >= ${LISTED_MINIMUM} and bool_or(c.category = any(s."sureCategories"))
+      order by count(*) desc
+    `.execute(this.db);
+    return rows;
   }
 
   /** The words of the bank (see SMART_SEARCH_BANK) whose embeddings by `model` are kept */

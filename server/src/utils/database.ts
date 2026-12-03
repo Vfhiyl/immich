@@ -541,6 +541,16 @@ export function searchAssetBuilderLegacy(kysely: Kysely<DB>, options: AssetSearc
     .$if(!!options.originalPath, (qb) =>
       qb.where(sql`f_unaccent(asset."originalPath")`, 'ilike', sql`'%' || f_unaccent(${options.originalPath}) || '%'`),
     )
+    .$if(!!options.category, (qb) =>
+      qb.where((eb) =>
+        eb.exists(
+          eb
+            .selectFrom('smart_search')
+            .whereRef('smart_search.assetId', '=', 'asset.id')
+            .where(sql<SqlBool>`smart_search.categories @> array[${options.category!}]::varchar[]`),
+        ),
+      ),
+    )
     .$if(!!options.originalFileName, (qb) =>
       qb.where(
         sql`f_unaccent(asset."originalFileName")`,

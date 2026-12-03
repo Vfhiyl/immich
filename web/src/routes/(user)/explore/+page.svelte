@@ -11,9 +11,10 @@
   import { authManager } from '#lib/managers/auth-manager.svelte.ts';
   import { Route } from '#lib/route.ts';
   import { getAssetMediaUrl, getPeopleThumbnailUrl, memoryLaneTitle } from '#lib/utils.ts';
+  import { getCategoryName } from '#lib/utils/photo-categories.ts';
   import { getAltText } from '#lib/utils/thumbnail-util.ts';
   import { toTimelineAsset } from '#lib/utils/timeline-util.ts';
-  import { AssetMediaSize, getAssetInfo, type SearchExploreResponseDto } from '@immich/sdk';
+  import { AssetMediaSize, AssetTypeEnum, getAssetInfo, type SearchExploreResponseDto } from '@immich/sdk';
   import { ImageCarousel } from '@immich/ui';
   import { t } from 'svelte-i18n';
   import type { PageData } from './$types';
@@ -93,6 +94,39 @@
                 <PersonIndicator {person} />
               </div>
               <p class="mt-2 text-sm font-medium text-ellipsis dark:text-white">{person.name}</p>
+            </a>
+          {/each}
+        {/snippet}
+      </SingleGridRow>
+    </div>
+  {/if}
+
+  {#if data.categories.length > 0}
+    <div class="mt-2 mb-6" data-testid="explore-categories">
+      <div class="flex justify-between">
+        <p class="mb-4 font-medium dark:text-immich-dark-fg">{$t('things')}</p>
+        <a
+          href={Route.search({ type: AssetTypeEnum.Video })}
+          class="pe-4 text-sm font-medium hover:text-immich-primary dark:text-immich-dark-fg dark:hover:text-immich-dark-primary"
+          draggable="false">{$t('videos')}</a
+        >
+      </div>
+      <SingleGridRow class="grid grid-flow-col grid-auto-fill-28 gap-x-4 md:grid-auto-fill-36">
+        {#snippet children({ itemCount })}
+          {#each data.categories.slice(0, itemCount) as item (item.category)}
+            <a class="relative" href={Route.search({ category: item.category })} draggable="false">
+              <div class="flex justify-center overflow-hidden rounded-xl brightness-75 filter">
+                <img
+                  src={getAssetMediaUrl({ id: item.assetId, size: AssetMediaSize.Thumbnail })}
+                  alt={getCategoryName(item.category)}
+                  class="aspect-square w-full object-cover"
+                />
+              </div>
+              <span
+                class="absolute bottom-2 w-full px-1 text-center text-sm font-medium text-ellipsis text-white backdrop-blur-[1px] hover:cursor-pointer"
+              >
+                {getCategoryName(item.category)} · {item.count}
+              </span>
             </a>
           {/each}
         {/snippet}

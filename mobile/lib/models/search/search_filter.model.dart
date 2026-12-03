@@ -55,6 +55,9 @@ abstract class SearchFilter with _$SearchFilter {
     String? ocr,
     String? language,
     String? assetId,
+
+    /// a category the photos are of (see GET /search/categories)
+    String? category,
     Set<Tag>? tags,
     required Set<Person> people,
     required SearchLocationFilter location,
@@ -71,6 +74,7 @@ abstract class SearchFilter with _$SearchFilter {
         (filename == null || (filename!.isEmpty)) &&
         (description == null || (description!.isEmpty)) &&
         (assetId == null || (assetId!.isEmpty)) &&
+        (category == null || category!.isEmpty) &&
         (ocr == null || (ocr!.isEmpty)) &&
         (tags?.isEmpty ?? true) &&
         people.isEmpty &&

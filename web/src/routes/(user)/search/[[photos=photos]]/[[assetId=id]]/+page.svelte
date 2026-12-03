@@ -26,6 +26,7 @@
   import { parseUtcDate } from '#lib/utils/date-time.ts';
   import { handleError } from '#lib/utils/handle-error.ts';
   import { isAlbumsRoute, isPeopleRoute } from '#lib/utils/navigation.ts';
+  import { getCategoryName } from '#lib/utils/photo-categories.ts';
   import { toTimelineAsset } from '#lib/utils/timeline-util.ts';
   import {
     AssetVisibility,
@@ -222,6 +223,7 @@
       isNotInAlbum: $t('not_in_any_album'),
       type: $t('media_type'),
       all: $t('all'),
+      category: $t('things'),
       query: $t('context'),
       city: $t('city'),
       country: $t('country'),
@@ -335,6 +337,8 @@
                 {#await getTagNames(value) then tagNames}
                   {tagNames}
                 {/await}
+              {:else if searchKey === 'category' && typeof value === 'string'}
+                {getCategoryName(value)}
               {:else if searchKey === 'rating'}
                 {$t('rating_count', { values: { count: value ?? 0 } })}
               {:else if value === null || value === ''}

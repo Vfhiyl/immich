@@ -370,6 +370,11 @@ const MetadataSearchSchema = withShapeExclusivity(
     description: z.string().trim().optional().describe('Filter by description text').meta(DEPRECATED_FLAT_FIELD),
     checksum: z.string().optional().describe('Filter by file checksum').meta(DEPRECATED_FLAT_FIELD),
     originalFileName: z.string().trim().optional().describe('Filter by original file name').meta(DEPRECATED_FLAT_FIELD),
+    category: z
+      .string()
+      .optional()
+      .describe('Filter by a category the photo is of (see GET /search/categories)')
+      .meta(new HistoryBuilder().added('v3.4.2').alpha('v3.4.2').getExtensions()),
     originalPath: z.string().optional().describe('Filter by original file path').meta(DEPRECATED_FLAT_FIELD),
     previewPath: z.string().optional().describe('Filter by preview file path').meta(DEPRECATED_FLAT_FIELD),
     thumbnailPath: z.string().optional().describe('Filter by thumbnail file path').meta(DEPRECATED_FLAT_FIELD),
@@ -493,6 +498,16 @@ const SearchAllResponseSchema = SearchResponseSchema.extend({
 }).meta({ id: 'SearchAllResponseDto' });
 
 export class SearchAllResponseDto extends createZodDto(SearchAllResponseSchema) {}
+
+const SearchCategoryResponseSchema = z
+  .object({
+    category: z.string().describe('Category, as cat, fireworks, screenshot, receipt'),
+    count: z.int().min(0).describe('Number of assets of it'),
+    assetId: z.uuidv4().describe('The latest asset surely of it, for a cover'),
+  })
+  .meta({ id: 'SearchCategoryResponseDto' });
+
+export class SearchCategoryResponseDto extends createZodDto(SearchCategoryResponseSchema) {}
 
 const SearchStatisticsResponseSchema = z
   .object({

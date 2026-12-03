@@ -69,7 +69,13 @@ describe('jobs of models during a rebuild', () => {
     });
 
     it('should keep the embedding of the new model apart from those that are searched', async () => {
-      mocks.search.getEmbedding.mockResolvedValue({ assetId: asset.id, embedding: '[0.2]', bias: null });
+      mocks.search.getEmbedding.mockResolvedValue({
+        assetId: asset.id,
+        embedding: '[0.2]',
+        bias: null,
+        categories: null,
+        sureCategories: null,
+      });
 
       await expect(sut.handleEncodeClip({ id: asset.id })).resolves.toBe(JobStatus.Success);
 

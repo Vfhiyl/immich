@@ -14308,6 +14308,55 @@
         "x-immich-state": "Alpha"
       }
     },
+    "/search/categories": {
+      "get": {
+        "description": "The categories the assets of the user are of (as cat, fireworks, screenshot, receipt), told from their smart search embeddings, those with enough of them, with how many and a cover.",
+        "operationId": "getCategories",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/SearchCategoryResponseDto"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          },
+          {
+            "api_key": []
+          }
+        ],
+        "summary": "Retrieve the categories of assets",
+        "tags": [
+          "Search"
+        ],
+        "x-immich-history": [
+          {
+            "version": "v3.4.2",
+            "state": "Added"
+          },
+          {
+            "version": "v3.4.2",
+            "state": "Alpha"
+          }
+        ],
+        "x-immich-permission": "asset.read",
+        "x-immich-state": "Alpha"
+      }
+    },
     "/search/cities": {
       "get": {
         "description": "Retrieve a list of assets with each asset belonging to a different city. This endpoint is used on the places pages to show a single thumbnail for each city the user has assets in.",
@@ -27447,6 +27496,21 @@
             ],
             "x-immich-state": "Deprecated"
           },
+          "category": {
+            "description": "Filter by a category the photo is of (see GET /search/categories)",
+            "type": "string",
+            "x-immich-history": [
+              {
+                "version": "v3.4.2",
+                "state": "Added"
+              },
+              {
+                "version": "v3.4.2",
+                "state": "Alpha"
+              }
+            ],
+            "x-immich-state": "Alpha"
+          },
           "checksum": {
             "deprecated": true,
             "description": "Filter by file checksum",
@@ -32268,6 +32332,32 @@
           "nextCursor",
           "nextPage",
           "total"
+        ],
+        "type": "object"
+      },
+      "SearchCategoryResponseDto": {
+        "properties": {
+          "assetId": {
+            "description": "The latest asset surely of it, for a cover",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-4[0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12})$",
+            "type": "string"
+          },
+          "category": {
+            "description": "Category, as cat, fireworks, screenshot, receipt",
+            "type": "string"
+          },
+          "count": {
+            "description": "Number of assets of it",
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "assetId",
+          "category",
+          "count"
         ],
         "type": "object"
       },

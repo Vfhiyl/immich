@@ -103,18 +103,39 @@ def measure(scores, thresholds, y, mask, kinds: list[int], rng, seeds: np.ndarra
             # one with 5 photos of it
             if len(having) >= 5:
                 library = np.concatenate(
-                    [rng.choice(without, size=LIBRARY - 5, replace=False), rng.choice(having, 5, replace=False)]
+                    [
+                        rng.choice(without, size=min(LIBRARY - 5, len(without)), replace=False),
+                        rng.choice(having, 5, replace=False),
+                    ]
                 )
                 present_cases += 1
                 missed += not listed(library, c)
         per_kind[c] = ((false_listed - before[0]) / 20, (missed - before[1]) / 20)
+    # libraries of photos of anything: those not taken as of the category (left out included) as not of it, as a
+    # library is (of sets where what is left out is mostly not of it, as Open Images, whose photos verified not to be
+    # are the hardest for it)
+    any_listed, any_missed = 0, 0
+    per_kind_any = {}
+    for c in kinds:
+        before = (any_listed, any_missed)
+        without, having = np.flatnonzero(y[:, c] == 0), np.flatnonzero(y[:, c] > 0)
+        for _ in range(20):
+            library = rng.choice(without, size=min(LIBRARY, len(without)), replace=False)
+            any_listed += listed(library, c)
+            if len(having) >= 5:
+                library = np.concatenate([library[: LIBRARY - 5], rng.choice(having, 5, replace=False)])
+                any_missed += not listed(library, c)
+        per_kind_any[c] = ((any_listed - before[0]) / 20, (any_missed - before[1]) / 20)
     return {
+        "anyListedWithout": any_listed / max(1, 20 * len(kinds)),
+        "anyMissed": any_missed / max(1, 20 * len(kinds)),
         "precision": float(np.mean(precision)),
         "recall": float(np.mean(recall)),
         "f1": float(np.mean(f1)),
         "listedWithout": false_listed / max(1, absent_cases),
         "missed": missed / max(1, present_cases),
         "perKind": per_kind,
+        "perKindAny": per_kind_any,
     }
 
 
@@ -151,7 +172,7 @@ def load() -> tuple[list[str], list[str], np.ndarray, np.ndarray, list[str]]:
         for c, kind in enumerate(kinds):
             y[labels["categories"][kind]["positive"], c] = 1
             mask[labels["categories"][kind]["ignore"], c] = 0
-        return files, kinds, y, mask, [PROMPTS[kind] for kind in kinds]
+        return files, kinds, y, mask, [PROMPTS.get(kind, f"a photo of {kind}") for kind in kinds]
     # a photo of a category: one of its objects takes at least this share of it (smaller ones left out)
     cutoff.MIN_AREA = float(os.environ.get("MEASURE_SUBJECT", "0.02"))
     files, relevant, present = cutoff.load_coco()
@@ -196,14 +217,17 @@ def main() -> None:
                 fit, hold = train[: int(len(train) * 0.7)], train[int(len(train) * 0.7) :]
                 mean, std = images[fit].mean(axis=0), images[fit].std(axis=0) + 1e-6
                 standard = (images - mean) / std
-                w, b = train_heads(standard[fit], y[fit], mask[fit])
+                # (MEASURE_TRAIN_UNLABELED=negative: what is left out taken as not of it, to train and choose on, as
+                # photos not labelled for a category mostly are not of it)
+                taught = np.ones_like(mask) if os.environ.get("MEASURE_TRAIN_UNLABELED") == "negative" else mask
+                w, b = train_heads(standard[fit], y[fit], taught[fit])
                 logits = standard @ w + b
                 for way, scores, chosen_on in [("zero-shot", zero, train), ("head", logits, hold)]:
                     choose = lambda target: np.array(  # noqa: E731
                         [
                             best_threshold(
-                                scores[chosen_on, c][mask[chosen_on, c] > 0],
-                                y[chosen_on, c][mask[chosen_on, c] > 0],
+                                scores[chosen_on, c][taught[chosen_on, c] > 0],
+                                y[chosen_on, c][taught[chosen_on, c] > 0],
                                 target,
                             )
                             for c in range(len(kinds))
@@ -220,19 +244,22 @@ def main() -> None:
                             measure(scores[test], thresholds, y[test], mask[test], measured, rng, seeds)
                         )
         report[model] = {
-            way: {k: float(np.mean([r[k] for r in runs])) for k in runs[0] if k != "perKind"}
+            way: {k: float(np.mean([r[k] for r in runs])) for k in runs[0] if not k.startswith("perKind")}
             for way, runs in rows.items()
         }
         for way, runs in rows.items():
+            report[model][way]["perKindAny"] = {
+                kinds[c]: [float(np.mean([r["perKindAny"][c][i] for r in runs])) for i in (0, 1)] for c in measured
+            }
             report[model][way]["perKind"] = {
                 kinds[c]: [float(np.mean([r["perKind"][c][i] for r in runs])) for i in (0, 1)] for c in measured
             }
         print(f"\n== {model}: {len(measured)} categories, libraries of {LIBRARY} photos")
-        print("   way                      precision recall  F1     listed without photos  not listed with 5")
+        print("   way                      precision recall  F1     listed without  not listed with 5  (any photos)")
         for way, r in report[model].items():
             print(
                 f"   {way:24s} {r['precision']:.3f}     {r['recall']:.3f}   {r['f1']:.3f}  {r['listedWithout']:.1%}"
-                f"                  {r['missed']:.1%}"
+                f"                  {r['missed']:.1%}              {r['anyListedWithout']:.1%} / {r['anyMissed']:.1%}"
             )
         for way in ("head best F1, sure", "head P>=0.9, sure"):
             per = report[model][way]["perKind"]

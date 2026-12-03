@@ -4,6 +4,7 @@ import { SmartInfoService } from 'src/services/smart-info.service.js';
 import { getCLIPModelInfo } from 'src/utils/misc.js';
 import { SMART_SEARCH_BANK } from 'src/utils/smart-search-bank.js';
 import { AssetFactory } from 'test/factories/asset.factory.js';
+import { headDirection } from 'test/fixtures/photo-category.stub.js';
 import { systemConfigStub } from 'test/fixtures/system-config.stub.js';
 import { ServiceMocks, makeStream, newTestService } from 'test/utils.js';
 
@@ -203,6 +204,29 @@ describe(SmartInfoService.name, () => {
   });
 
   describe('handleBias', () => {
+    beforeEach(() => {
+      mocks.search.getWithoutCategories.mockResolvedValue([]);
+    });
+
+    it('should tell the categories of the photos without them, from their embeddings', async () => {
+      mocks.search.getBankWords.mockResolvedValue(SMART_SEARCH_BANK.map(({ word }) => word));
+      mocks.search.getWithoutBias.mockResolvedValue([]);
+      const cat = headDirection('ViT-B-32__openai', 'cat');
+      mocks.search.getWithoutCategories
+        .mockResolvedValueOnce([
+          { assetId: 'a', embedding: cat },
+          { assetId: 'b', embedding: '[0.1,0.2]' },
+        ])
+        .mockResolvedValue([]);
+
+      await expect(sut.handleBias()).resolves.toBe(JobStatus.Success);
+
+      expect(mocks.search.setCategories).toHaveBeenCalledExactlyOnceWith([
+        expect.objectContaining({ assetId: 'a', categories: expect.arrayContaining(['cat']) }),
+        { assetId: 'b', categories: [], sureCategories: [] },
+      ]);
+    });
+
     it('should do nothing if smart search is disabled', async () => {
       mocks.systemMetadata.get.mockResolvedValue(systemConfigStub.machineLearningDisabled);
 

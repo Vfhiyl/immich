@@ -9,10 +9,13 @@ import { BaseService } from 'src/services/base.service.js';
 import type { JobOf } from 'src/types.js';
 import { batched, getCLIPModelInfo, isSmartSearchEnabled } from 'src/utils/misc.js';
 import { isRebuilding } from 'src/utils/ml-models.js';
+import { getPhotoCategories, hasPhotoCategories } from 'src/utils/photo-categories.js';
 import { SMART_SEARCH_BANK } from 'src/utils/smart-search-bank.js';
 
 /** The photos whose bias is worked out at once */
 const BIAS_BATCH_SIZE = 1000;
+/** The photos whose categories are told at once (their embeddings read) */
+const CATEGORIES_BATCH_SIZE = 500;
 
 @Injectable()
 export class SmartInfoService extends BaseService {
@@ -75,7 +78,37 @@ export class SmartInfoService extends BaseService {
     if (done > 0) {
       this.logger.log(`Worked out the bias of ${done} photos for model ${model}`);
     }
+
+    await this.fillCategories(model);
     return JobStatus.Success;
+  }
+
+  /**
+  The categories of the photos without them (see PHOTO_CATEGORIES), from their embeddings, in batches: those made
+  before, or before the model changed; none for a model without heads
+  */
+  private async fillCategories(model: string) {
+    if (!hasPhotoCategories(model)) {
+      return;
+    }
+    let done = 0;
+    for (;;) {
+      const rows = await this.searchRepository.getWithoutCategories(CATEGORIES_BATCH_SIZE);
+      if (rows.length === 0) {
+        break;
+      }
+      // (an embedding the heads cannot read, as of another size while the model changes, gets none, not again)
+      await this.searchRepository.setCategories(
+        rows.map(({ assetId, embedding }) => ({
+          assetId,
+          ...(getPhotoCategories(model, embedding) ?? { categories: [], sureCategories: [] }),
+        })),
+      );
+      done += rows.length;
+    }
+    if (done > 0) {
+      this.logger.log(`Told the categories of ${done} photos for model ${model}`);
+    }
   }
 
   /** The model of the embeddings that are searched (another than the configured one while a rebuild runs) */

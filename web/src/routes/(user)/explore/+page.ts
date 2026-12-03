@@ -1,7 +1,7 @@
 import { memoryManager } from '#lib/managers/memory-manager.svelte.ts';
 import { authenticate } from '#lib/utils/auth.ts';
 import { getFormatter } from '#lib/utils/i18n.ts';
-import { MemorySearchOrder, getAllPeople, getExploreData } from '@immich/sdk';
+import { MemorySearchOrder, getAllPeople, getCategories, getExploreData } from '@immich/sdk';
 import type { PageLoad } from './$types';
 
 export const load = (async ({ url }) => {
@@ -9,9 +9,11 @@ export const load = (async ({ url }) => {
   memoryManager.setFilters({ size: 12, order: MemorySearchOrder.Desc });
   await memoryManager.applyPreferences();
 
-  const [explore, people] = await Promise.all([
+  const [explore, people, categories] = await Promise.all([
     getExploreData(),
     getAllPeople({ withHidden: false }),
+    // (none from a server without them)
+    getCategories().catch(() => []),
     memoryManager.refresh(),
   ]);
   const $t = await getFormatter();
@@ -19,6 +21,7 @@ export const load = (async ({ url }) => {
   return {
     explore,
     people,
+    categories,
     memories: memoryManager.memories,
     meta: {
       title: $t('explore'),

@@ -129,4 +129,31 @@ test.describe('search in every way', () => {
     await expect(page.getByRole('heading', { name: 'Showing what you described' })).toBeHidden();
     await expect(page.locator('[data-asset]')).toHaveCount(1);
   });
+
+  test('lists the categories of the photos to explore, and shows the photos of one', async ({ context, page }) => {
+    await signIn(context);
+    // three photos of cats, one surely, as the heads of the model would tell (the fake service's embeddings are not)
+    const rows = await environment.query<{ assetId: string }>(`select "assetId" from smart_search limit 3`);
+    const cats = rows.map(({ assetId }) => assetId);
+    await environment.query(`update smart_search set categories = '{}', "sureCategories" = '{}'`);
+    await environment.query(
+      `update smart_search set categories = $3::varchar[],
+         "sureCategories" = case when "assetId" = $1 then $3::varchar[] else '{}'::varchar[] end
+       where "assetId" = any($2::uuid[])`,
+      [cats[0], cats, ['cat']],
+    );
+
+    await page.goto('/explore');
+    const section = page.getByTestId('explore-categories');
+    await expect(section.getByText('Things')).toBeVisible();
+    await section.getByText('Cats · 3').click();
+
+    await expect(page).toHaveURL(/\/search\?query=.*category/);
+    await expect(page.getByText('Things', { exact: true })).toBeVisible();
+    await expect(page.getByText('Cats', { exact: true })).toBeVisible();
+    await expect(page.locator('[data-asset]')).toHaveCount(3);
+    for (const id of cats) {
+      await expect(page.locator(`[data-asset="${id}"]`)).toBeVisible();
+    }
+  });
 });

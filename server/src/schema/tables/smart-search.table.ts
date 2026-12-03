@@ -9,6 +9,7 @@ import { AssetTable } from 'src/schema/tables/asset.table.js';
   with: `ef_construction = 300, m = 16`,
   synchronize: false,
 })
+@Index({ name: 'smart_search_categories_idx', using: 'gin', expression: '"categories"' })
 export class SmartSearchTable {
   @ForeignKeyColumn(() => AssetTable, { onDelete: 'CASCADE', primary: true })
   assetId!: string;
@@ -23,4 +24,15 @@ export class SmartSearchTable {
   */
   @Column({ type: 'real', nullable: true })
   bias!: number | null;
+
+  /**
+  The categories the photo is of, by its embedding (see src/utils/photo-categories.ts): those it is above the threshold
+  of, and of them those it is surely of (a category is listed only with one). Null until worked out, or when the
+  model of the embedding has no heads
+  */
+  @Column({ type: 'character varying', array: true, nullable: true })
+  categories!: string[] | null;
+
+  @Column({ type: 'character varying', array: true, nullable: true })
+  sureCategories!: string[] | null;
 }

@@ -3079,6 +3079,14 @@ export type SearchAllResponseDto = {
     /** The sections of the assets of this page, in their order */
     sections: SearchSectionDto[];
 };
+export type SearchCategoryResponseDto = {
+    /** The latest asset surely of it, for a cover */
+    assetId: string;
+    /** Category, as cat, fireworks, screenshot, receipt */
+    category: string;
+    /** Number of assets of it */
+    count: number;
+};
 export type SearchExploreItem = {
     data: AssetResponseDto;
     /** Explore value */
@@ -3254,6 +3262,8 @@ export type SearchOrder = {
 export type MetadataSearchDto = {
     /** Filter by album IDs */
     albumIds?: string[];
+    /** Filter by a category the photo is of (see GET /search/categories) */
+    category?: string;
     /** Filter by file checksum */
     checksum?: string;
     /** Filter by city name */
@@ -8047,6 +8057,17 @@ export function searchAll({ searchAllDto }: {
         method: "POST",
         body: searchAllDto
     })));
+}
+/**
+ * Retrieve the categories of assets
+ */
+export function getCategories(opts?: Oazapfts.RequestOpts) {
+    return oazapfts.ok(oazapfts.fetchJson<{
+        status: 200;
+        data: SearchCategoryResponseDto[];
+    }>("/search/categories", {
+        ...opts
+    }));
 }
 /**
  * Retrieve assets by city

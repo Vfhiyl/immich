@@ -384,6 +384,47 @@ from
 order by
   "asset_exif"."city"
 
+-- SearchRepository.getWithoutCategories
+select
+  "assetId",
+  "embedding"
+from
+  "smart_search"
+where
+  "categories" is null
+limit
+  $1
+
+-- SearchRepository.getCategories
+select
+  c.category,
+  count(*)::int as count,
+  (
+    array_agg(
+      asset.id
+      order by
+        asset."fileCreatedAt" desc
+    ) filter (
+      where
+        c.category = any (s."sureCategories")
+    )
+  ) [1] as "assetId"
+from
+  smart_search s
+  inner join asset on asset.id = s."assetId"
+  cross join lateral unnest(s.categories) as c (category)
+where
+  asset."ownerId" = any ($1::uuid[])
+  and asset.visibility = $2
+  and asset."deletedAt" is null
+group by
+  c.category
+having
+  count(*) >= $3
+  and bool_or(c.category = any (s."sureCategories"))
+order by
+  count(*) desc
+
 -- SearchRepository.getBankWords
 select
   "word"

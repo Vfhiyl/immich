@@ -11,6 +11,7 @@ import {
   RandomSearchDto,
   SearchAllDto,
   SearchAllResponseDto,
+  SearchCategoryResponseDto,
   SearchExploreResponseDto,
   SearchPeopleDto,
   SearchPlacesDto,
@@ -104,6 +105,18 @@ export class SearchController {
   })
   searchAll(@Auth() auth: AuthDto, @Body() dto: SearchAllDto): Promise<SearchAllResponseDto> {
     return this.service.searchAll(auth, dto);
+  }
+
+  @Get('categories')
+  @Authenticated({ permission: Permission.AssetRead })
+  @Endpoint({
+    summary: 'Retrieve the categories of assets',
+    description:
+      'The categories the assets of the user are of (as cat, fireworks, screenshot, receipt), told from their smart search embeddings, those with enough of them, with how many and a cover.',
+    history: new HistoryBuilder().added('v3.4.2').alpha('v3.4.2'),
+  })
+  getCategories(@Auth() auth: AuthDto): Promise<SearchCategoryResponseDto[]> {
+    return this.service.getCategories(auth);
   }
 
   @Get('explore')

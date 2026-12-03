@@ -6,6 +6,7 @@ import 'package:immich_mobile/domain/models/user.model.dart';
 import 'package:immich_mobile/extensions/asyncvalue_extensions.dart';
 import 'package:immich_mobile/extensions/build_context_extensions.dart';
 import 'package:immich_mobile/generated/translations.g.dart';
+import 'package:immich_mobile/presentation/pages/categories.page.dart';
 import 'package:immich_mobile/presentation/widgets/images/local_album_thumbnail.widget.dart';
 import 'package:immich_mobile/presentation/widgets/images/remote_image_provider.dart';
 import 'package:immich_mobile/presentation/widgets/images/thumbnail.widget.dart';
@@ -88,6 +89,18 @@ class _ActionButtonGrid extends ConsumerWidget {
                     : const SizedBox.shrink(),
               ],
             ),
+            const SizedBox(height: 8),
+            Row(
+              children: [
+                _ActionButton(
+                  icon: Icons.play_circle_outline_rounded,
+                  onTap: () => context.pushRoute(const VideoRoute()),
+                  label: context.t.videos,
+                ),
+                const SizedBox(width: 8),
+                const Expanded(child: SizedBox.shrink()),
+              ],
+            ),
           ],
         ),
       ),
@@ -141,6 +154,7 @@ class _CollectionCards extends StatelessWidget {
           children: [
             _PeopleCollectionCard(),
             _PlacesCollectionCard(),
+            _CategoriesCollectionCard(),
             _LocalAlbumsCollectionCard(),
             _MemoriesCollectionCard(),
           ],
@@ -255,6 +269,71 @@ class _PlacesCollectionCard extends StatelessWidget {
                 padding: const EdgeInsets.all(8.0),
                 child: Text(
                   context.t.places,
+                  style: context.textTheme.titleSmall?.copyWith(
+                    color: context.colorScheme.onSurface,
+                    fontWeight: FontWeight.w500,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+}
+
+/// The categories of the photos (cats, fireworks, screenshots, receipts), with the covers of the first four
+class _CategoriesCollectionCard extends ConsumerWidget {
+  const _CategoriesCollectionCard();
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final categories = ref.watch(photoCategoriesProvider).valueOrNull ?? const [];
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final isTablet = constraints.maxWidth > 600;
+        final widthFactor = isTablet ? 0.25 : 0.5;
+        final size = context.width * widthFactor - 20.0;
+
+        return GestureDetector(
+          onTap: () => context.pushRoute(const CategoriesRoute()),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              SizedBox(
+                height: size,
+                width: size,
+                child: ClipRRect(
+                  borderRadius: const BorderRadius.all(Radius.circular(20)),
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(color: context.colorScheme.secondaryContainer.withAlpha(100)),
+                    child: categories.isEmpty
+                        ? Icon(Icons.category_outlined, size: size / 3, color: context.colorScheme.primary)
+                        : GridView.count(
+                            crossAxisCount: 2,
+                            physics: const NeverScrollableScrollPhysics(),
+                            padding: const EdgeInsets.all(4),
+                            mainAxisSpacing: 4,
+                            crossAxisSpacing: 4,
+                            children: [
+                              for (final item in categories.take(4))
+                                ClipRRect(
+                                  borderRadius: const BorderRadius.all(Radius.circular(12)),
+                                  child: Image(
+                                    image: RemoteImageProvider(url: getThumbnailUrlForRemoteId(item.assetId)),
+                                    fit: BoxFit.cover,
+                                  ),
+                                ),
+                            ],
+                          ),
+                  ),
+                ),
+              ),
+              Padding(
+                padding: const EdgeInsets.all(8.0),
+                child: Text(
+                  context.t.things,
                   style: context.textTheme.titleSmall?.copyWith(
                     color: context.colorScheme.onSurface,
                     fontWeight: FontWeight.w500,

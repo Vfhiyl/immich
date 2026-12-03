@@ -172,7 +172,9 @@ export class MachineLearningModelRepository {
       await sql`
         insert into smart_search ("assetId", embedding)
         select "assetId", embedding from smart_search_rebuild where "modelId" = any(${modelIds}::uuid[])
-        on conflict ("assetId") do update set embedding = excluded.embedding, bias = null`.execute(trx);
+        on conflict ("assetId") do update set embedding = excluded.embedding, bias = null, categories = null, "sureCategories" = null`.execute(
+        trx,
+      );
       if (dimSize !== currentDimSize) {
         await sql
           .raw(vectorIndexQuery({ vectorExtension, table: 'smart_search', indexName: VectorIndex.Clip }))

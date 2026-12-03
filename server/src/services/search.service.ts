@@ -11,6 +11,7 @@ import {
   RandomSearchDto,
   SearchAllDto,
   SearchAllResponseDto,
+  SearchCategoryResponseDto,
   SearchFilter,
   SearchPeopleDto,
   SearchPlacesDto,
@@ -237,6 +238,11 @@ export class SearchService extends BaseService {
       ...this.mapResponse(items, { auth }, { nextPage: hasNextPage ? (page + 1).toString() : null }),
       sections,
     };
+  }
+
+  /** The categories of the user's photos, as listed (see PHOTO_CATEGORIES, SearchRepository.getCategories) */
+  getCategories(auth: AuthDto): Promise<SearchCategoryResponseDto[]> {
+    return this.searchRepository.getCategories([auth.user.id]);
   }
 
   async getAssetsByCity(auth: AuthDto): Promise<AssetResponseDto[]> {
