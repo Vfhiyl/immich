@@ -83,7 +83,7 @@ class _RandomAssetBackgroundImageState extends State<RandomAssetBackgroundImage>
     }
   }
 
-  Future<void> _loadFirstAsset() async {
+  Future<void> _loadFirstAsset({int attempt = 0}) async {
     if (!mounted) {
       return;
     }
@@ -92,7 +92,10 @@ class _RandomAssetBackgroundImageState extends State<RandomAssetBackgroundImage>
       setState(() {
         _currentAsset = null;
       });
-
+      // the assets of a view loaded from the server a page at a time (a category) come a little later
+      if (attempt < _firstAssetAttempts) {
+        Future.delayed(const Duration(milliseconds: 500), () => _loadFirstAsset(attempt: attempt + 1));
+      }
       return;
     }
 
@@ -228,3 +231,6 @@ class _RandomAssetBackgroundImageState extends State<RandomAssetBackgroundImage>
     );
   }
 }
+
+/// Tries to find an asset for the background while the view has none yet, every half a second, this many times
+const _firstAssetAttempts = 20;

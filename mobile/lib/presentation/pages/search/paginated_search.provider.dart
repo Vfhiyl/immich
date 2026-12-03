@@ -39,6 +39,19 @@ final paginatedSearchProvider = StateNotifierProvider<PaginatedSearchNotifier, S
   (ref) => PaginatedSearchNotifier(ref.watch(searchServiceProvider), ref.watch(driftProvider).remoteAssetRepository),
 );
 
+/// The photos of a category (see CategoryPage), a page of [categoryPageSize] at a time, by day
+final categoryAssetsProvider = StateNotifierProvider.autoDispose.family<PaginatedSearchNotifier, SearchState, String>(
+  (ref, category) => PaginatedSearchNotifier(
+    ref.watch(searchServiceProvider),
+    ref.watch(driftProvider).remoteAssetRepository,
+    pageSize: categoryPageSize,
+    byDay: true,
+  ),
+);
+
+/// The photos of a category loaded at once: a few screens of them, quick to show the first
+const categoryPageSize = 250;
+
 class PaginatedSearchNotifier extends StateNotifier<SearchState> {
   final SearchService _searchService;
   final RemoteAssetRepository _remoteAssetRepository;
@@ -51,7 +64,17 @@ class PaginatedSearchNotifier extends StateNotifier<SearchState> {
   List<Bucket> _buckets = const [];
   int? _nextPage = 1;
 
-  PaginatedSearchNotifier(this._searchService, this._remoteAssetRepository) : super(const SearchState());
+  /// assets of a page (the server's default if null)
+  final int? pageSize;
+
+  /// buckets of the days of the assets (in their order, the newest first), as a timeline, rather than one or sections
+  final bool byDay;
+
+  PaginatedSearchNotifier(this._searchService, this._remoteAssetRepository, {this.pageSize, this.byDay = false})
+    : super(const SearchState());
+
+  /// The assets found, without those deleted since
+  List<BaseAsset> get assets => state.assets;
 
   /// The buckets of the assets: one, or one for each section of a search in every way
   Stream<List<Bucket>> get buckets => _bucketsController.stream;
@@ -64,7 +87,7 @@ class PaginatedSearchNotifier extends StateNotifier<SearchState> {
 
     state = SearchState(assets: state.assets, nextPage: state.nextPage, isLoading: true);
 
-    final result = await _searchService.search(filter, state.nextPage!);
+    final result = await _searchService.search(filter, state.nextPage!, size: pageSize);
 
     if (!mounted) {
       return;
@@ -112,9 +135,24 @@ class PaginatedSearchNotifier extends StateNotifier<SearchState> {
       }
     }
 
+    DateTime? day;
     for (var index = 0; index < _results.length; index++) {
       final asset = _results[index];
       if (asset is RemoteAsset && deletedIds.contains(asset.id)) {
+        continue;
+      }
+      if (byDay) {
+        final local = asset.createdAt.toLocal();
+        final date = DateTime(local.year, local.month, local.day);
+        if (date != day) {
+          if (count > 0) {
+            buckets.add(TimeBucket(date: day!, assetCount: count));
+          }
+          day = date;
+          count = 0;
+        }
+        visible.add(asset);
+        count++;
         continue;
       }
       final section = index < _sections.length ? _sections[index] : null;
@@ -126,7 +164,13 @@ class PaginatedSearchNotifier extends StateNotifier<SearchState> {
       visible.add(asset);
       count++;
     }
-    addBucket();
+    if (byDay) {
+      if (count > 0) {
+        buckets.add(TimeBucket(date: day!, assetCount: count));
+      }
+    } else {
+      addBucket();
+    }
 
     _buckets = buckets;
     state = SearchState(assets: visible, nextPage: _nextPage);

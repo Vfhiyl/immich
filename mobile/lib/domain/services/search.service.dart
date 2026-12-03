@@ -12,7 +12,7 @@ class SearchService {
 
   SearchService(this._searchApiRepository);
 
-  Future<SearchResult?> search(SearchFilter filter, int page) async {
+  Future<SearchResult?> search(SearchFilter filter, int page, {int? size}) async {
     try {
       if (filter.all != null && filter.all!.isNotEmpty) {
         final response = await _searchApiRepository.searchAll(filter, page);
@@ -31,7 +31,9 @@ class SearchService {
         );
       }
 
-      final response = await _searchApiRepository.search(filter, page);
+      final response = size == null
+          ? await _searchApiRepository.search(filter, page)
+          : await _searchApiRepository.search(filter, page, size: size);
 
       if (response == null || response.assets.items.isEmpty) {
         return null;

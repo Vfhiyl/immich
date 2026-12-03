@@ -9,7 +9,8 @@ class SearchApiRepository extends ApiRepository {
 
   const SearchApiRepository(this._api);
 
-  Future<SearchResponseDto?> search(SearchFilter filter, int page) {
+  /// `size`: of a page of a search by metadata (1000 by default)
+  Future<SearchResponseDto?> search(SearchFilter filter, int page, {int size = 1000}) {
     AssetTypeEnum? type;
     if (filter.mediaType.index == AssetType.image.index) {
       type = AssetTypeEnum.IMAGE;
@@ -83,7 +84,7 @@ class SearchApiRepository extends ApiRepository {
         tagIds: tagIds,
         type: type == null ? const Optional.absent() : Optional.present(type),
         page: Optional.present(page),
-        size: const Optional.present(1000),
+        size: Optional.present(size),
       ),
     );
   }

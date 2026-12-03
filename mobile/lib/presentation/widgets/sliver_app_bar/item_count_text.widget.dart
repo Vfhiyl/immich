@@ -14,7 +14,10 @@ import 'package:immich_mobile/providers/infrastructure/timeline.provider.dart';
 class ItemCountText extends ConsumerStatefulWidget {
   final TextStyle style;
 
-  const ItemCountText({super.key, required this.style});
+  /// the number of items of the view, if they are loaded a page at a time (else those of the timeline)
+  final int? count;
+
+  const ItemCountText({super.key, required this.style, this.count});
 
   @override
   ConsumerState<ItemCountText> createState() => _ItemCountTextState();
@@ -37,7 +40,8 @@ class _ItemCountTextState extends ConsumerState<ItemCountText> {
 
   @override
   Widget build(BuildContext context) {
-    final assetCount = ref.watch(timelineServiceProvider.select((service) => service.totalAssets));
+    final loaded = ref.watch(timelineServiceProvider.select((service) => service.totalAssets));
+    final assetCount = widget.count ?? loaded;
 
     return Text(context.t.items_count(count: assetCount), style: context.textTheme.labelLarge?.merge(widget.style));
   }

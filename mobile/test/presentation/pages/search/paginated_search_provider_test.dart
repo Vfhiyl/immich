@@ -88,4 +88,39 @@ void main() {
 
     expect(sut.currentBuckets, const [Bucket(assetCount: 2)]);
   });
+
+  test('loads a category a page of its size at a time, in buckets of its days', () async {
+    final byDay = PaginatedSearchNotifier(searchService, remoteAssetRepository, pageSize: 250, byDay: true);
+    addTearDown(byDay.dispose);
+    final day = DateTime(2024, 5, 1, 12);
+    final photos = [
+      for (final (index, days) in [0, 0, 1, 3, 3, 3].indexed)
+        TestUtils.createRemoteAsset(id: 'photo-$index').copyWith(createdAt: day.subtract(Duration(days: days))),
+    ];
+    when(
+      () => searchService.search(any(), 1, size: 250),
+    ).thenAnswer((_) async => SearchResult(assets: photos.sublist(0, 3), nextPage: 2));
+    when(
+      () => searchService.search(any(), 2, size: 250),
+    ).thenAnswer((_) async => SearchResult(assets: photos.sublist(3)));
+
+    // (a page is shown once the photos deleted since are known)
+    await byDay.search(filter);
+    await Future<void>.delayed(Duration.zero);
+    await byDay.search(filter);
+    await Future<void>.delayed(Duration.zero);
+
+    DateTime local(int days) {
+      final date = day.subtract(Duration(days: days)).toLocal();
+      return DateTime(date.year, date.month, date.day);
+    }
+
+    expect(byDay.currentBuckets, [
+      TimeBucket(date: local(0), assetCount: 2),
+      TimeBucket(date: local(1), assetCount: 1),
+      TimeBucket(date: local(3), assetCount: 3),
+    ]);
+    expect(byDay.assets, hasLength(6));
+    expect(byDay.state.nextPage, isNull);
+  });
 }

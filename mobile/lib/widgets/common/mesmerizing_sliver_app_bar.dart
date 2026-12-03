@@ -10,9 +10,12 @@ import 'package:immich_mobile/providers/infrastructure/timeline.provider.dart';
 import 'package:immich_mobile/providers/timeline/multiselect.provider.dart';
 
 class MesmerizingSliverAppBar extends ConsumerStatefulWidget {
-  const MesmerizingSliverAppBar({super.key, required this.title});
+  const MesmerizingSliverAppBar({super.key, required this.title, this.count});
 
   final String title;
+
+  /// the number of items of the view, if they are loaded a page at a time (else those of the timeline)
+  final int? count;
   @override
   ConsumerState<MesmerizingSliverAppBar> createState() => _MesmerizingSliverAppBarState();
 }
@@ -88,7 +91,7 @@ class _MesmerizingSliverAppBarState extends ConsumerState<MesmerizingSliverAppBa
                     )
                   : null,
             ),
-            background: _ExpandedBackground(scrollProgress: scrollProgress, title: widget.title),
+            background: _ExpandedBackground(scrollProgress: scrollProgress, title: widget.title, count: widget.count),
           );
         },
       ),
@@ -99,8 +102,9 @@ class _MesmerizingSliverAppBarState extends ConsumerState<MesmerizingSliverAppBa
 class _ExpandedBackground extends ConsumerStatefulWidget {
   final double scrollProgress;
   final String title;
+  final int? count;
 
-  const _ExpandedBackground({required this.scrollProgress, required this.title});
+  const _ExpandedBackground({required this.scrollProgress, required this.title, this.count});
 
   @override
   ConsumerState<_ExpandedBackground> createState() => _ExpandedBackgroundState();
@@ -191,8 +195,9 @@ class _ExpandedBackgroundState extends ConsumerState<_ExpandedBackground> with S
                 ),
                 AnimatedContainer(
                   duration: const Duration(milliseconds: 300),
-                  child: const ItemCountText(
-                    style: TextStyle(
+                  child: ItemCountText(
+                    count: widget.count,
+                    style: const TextStyle(
                       fontWeight: FontWeight.bold,
                       color: Colors.white,
                       shadows: [Shadow(offset: Offset(0, 1), blurRadius: 6, color: Colors.black45)],

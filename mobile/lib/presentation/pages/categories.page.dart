@@ -2,15 +2,21 @@ import 'dart:async';
 
 import 'package:auto_route/auto_route.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter_hooks/flutter_hooks.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
+import 'package:immich_mobile/domain/models/timeline.model.dart';
+import 'package:immich_mobile/domain/services/timeline.service.dart';
 import 'package:immich_mobile/extensions/build_context_extensions.dart';
 import 'package:immich_mobile/generated/translations.g.dart';
 import 'package:immich_mobile/models/search/search_filter.model.dart';
 import 'package:immich_mobile/presentation/pages/search/paginated_search.provider.dart';
 import 'package:immich_mobile/presentation/widgets/images/remote_image_provider.dart';
+import 'package:immich_mobile/presentation/widgets/timeline/timeline.widget.dart';
 import 'package:immich_mobile/providers/infrastructure/search.provider.dart';
+import 'package:immich_mobile/providers/infrastructure/timeline.provider.dart';
 import 'package:immich_mobile/routing/router.dart';
 import 'package:immich_mobile/utils/image_url_builder.dart';
+import 'package:immich_mobile/widgets/common/mesmerizing_sliver_app_bar.dart';
 import 'package:openapi/api.dart' show SearchCategoryResponseDto;
 
 /// The categories of the user's photos (only those the server lists: with enough photos of them)
@@ -44,26 +50,6 @@ String photoCategoryName(BuildContext context, String category) => switch (categ
   'identity-document' => context.t.photo_category_identity_document,
   _ => category,
 };
-
-/// Opens the photos of a category, as a search of them
-void openPhotoCategory(BuildContext context, WidgetRef ref, String category) {
-  ref.invalidate(paginatedSearchProvider);
-  ref.read(searchPreFilterProvider.notifier)
-    ..clear()
-    ..setFilter(
-      SearchFilter(
-        category: category,
-        people: {},
-        location: const SearchLocationFilter(),
-        camera: const SearchCameraFilter(),
-        date: const SearchDateFilter(),
-        display: const SearchDisplayFilters(isNotInAlbum: false, isArchive: false, isFavorite: false),
-        rating: const SearchRatingFilter(),
-        mediaType: .other,
-      ),
-    );
-  unawaited(context.navigateTo(const SearchRoute()));
-}
 
 @RoutePage()
 class CategoriesPage extends ConsumerWidget {
@@ -108,7 +94,7 @@ class _CategoryTile extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     return GestureDetector(
-      onTap: () => openPhotoCategory(context, ref, item.category),
+      onTap: () => context.pushRoute(CategoryRoute(category: item.category, count: item.count)),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -140,6 +126,88 @@ class _CategoryTile extends ConsumerWidget {
             ),
           ),
         ],
+      ),
+    );
+  }
+}
+
+/// The photos of a category, the newest first by day, a page at a time from the server
+@RoutePage()
+class CategoryPage extends HookConsumerWidget {
+  final String category;
+  final int? count;
+
+  const CategoryPage({super.key, required this.category, this.count});
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final provider = categoryAssetsProvider(category);
+    final filter = useMemoized(
+      () => SearchFilter(
+        category: category,
+        people: {},
+        location: const SearchLocationFilter(),
+        camera: const SearchCameraFilter(),
+        date: const SearchDateFilter(),
+        display: const SearchDisplayFilters(isNotInAlbum: false, isArchive: false, isFavorite: false),
+        rating: const SearchRatingFilter(),
+        mediaType: .other,
+      ),
+      [category],
+    );
+    void loadMore() => unawaited(ref.read(provider.notifier).search(filter));
+    useEffect(() {
+      unawaited(Future.microtask(loadMore));
+      return null;
+    }, [category]);
+
+    final isLoading = ref.watch(provider.select((state) => state.isLoading));
+    final hasMore = ref.watch(provider.select((state) => state.nextPage != null));
+
+    return NotificationListener<ScrollUpdateNotification>(
+      onNotification: (notification) {
+        final metrics = notification.metrics;
+        // the next page when less than a screen is left of what is loaded
+        if (metrics.axis == Axis.vertical && metrics.maxScrollExtent - metrics.pixels < metrics.viewportDimension) {
+          loadMore();
+        }
+        return false;
+      },
+      child: ProviderScope(
+        overrides: [
+          timelineServiceProvider.overrideWith((ref) {
+            final notifier = ref.watch(provider.notifier);
+            final service = ref
+                .watch(timelineFactoryProvider)
+                .fromAssetsInBuckets(
+                  () => notifier.assets,
+                  () => notifier.currentBuckets,
+                  notifier.buckets,
+                  TimelineOrigin.search,
+                );
+            ref.onDispose(service.dispose);
+            return service;
+          }),
+        ],
+        child: Timeline(
+          appBar: MesmerizingSliverAppBar(title: photoCategoryName(context, category), count: count),
+          groupBy: GroupAssetsBy.day,
+          bottomSliverWidget: SliverToBoxAdapter(
+            child: Padding(
+              padding: const EdgeInsets.symmetric(vertical: 32),
+              child: Center(
+                child: isLoading
+                    ? const CircularProgressIndicator()
+                    : hasMore
+                    ? const SizedBox.shrink()
+                    : Text(
+                        context.t.search_no_more_result,
+                        style: context.textTheme.bodyMedium?.copyWith(color: context.colorScheme.onSurfaceVariant),
+                      ),
+              ),
+            ),
+          ),
+        ),
       ),
     );
   }
