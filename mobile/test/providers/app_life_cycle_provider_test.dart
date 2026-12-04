@@ -86,6 +86,7 @@ class TestDriftBackupNotifier extends BackupNotifier {
         MockBackgroundUploadService(),
         UploadSpeedManager(),
         MockUserUploadJobService(),
+        MockBackupNotificationService(),
       );
 
   bool continues = false;
@@ -95,9 +96,9 @@ class TestDriftBackupNotifier extends BackupNotifier {
   bool get continuesInBackground => continues;
 
   @override
-  void stopForegroundBackup({required String reason}) {
+  void stopForegroundBackup({required String reason, bool silently = false}) {
     stopReasons.add(reason);
-    super.stopForegroundBackup(reason: reason);
+    super.stopForegroundBackup(reason: reason, silently: silently);
   }
 }
 

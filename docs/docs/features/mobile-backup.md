@@ -38,6 +38,8 @@ When you first select albums for backup, Immich calculates a checksum for each f
 
 By default, Immich will only upload photos and videos when connected to Wi-Fi. You can change this behavior in the backup settings page.
 
+The network is checked again during a backup: when Wi-Fi is lost, what is left of the files that need Wi-Fi waits for it.
+
 <img
 src={require('./img/backup-options.webp').default}
 width="400px"
@@ -68,6 +70,7 @@ title="Android backup options"
 
 - It is a well-known problem that some Android models are very strict with battery optimization settings, which can cause a problem with the background worker. Please visit [Don't kill my app](https://dontkillmyapp.com/) for a guide on disabling this setting on your phone.
 - You can set the minimum delay from the time a photo is taken to when the background upload task will run.
+- While a backup runs, whether in the app or in the background, a notification shows how many files are backed up of how many, what is uploading, and how many wait for Wi-Fi or failed. It cannot be dismissed while the backup runs (Android 14 and later let you dismiss it anyway; it shows again with the next update). When the backup ends, it tells whether it completed, failed for some files, paused with files left (for example when the phone is used during a background backup), or waits for Wi-Fi; that notification can be dismissed.
 
 ### iOS
 

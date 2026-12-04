@@ -8,7 +8,7 @@ import 'package:immich_mobile/services/foreground_upload.service.dart';
 import 'package:immich_mobile/utils/upload_speed_calculator.dart';
 import 'package:mocktail/mocktail.dart';
 
-import '../../service.mocks.dart' show MockUserUploadJobService;
+import '../../service.mocks.dart' show MockBackupNotificationService, MockUserUploadJobService;
 
 class MockForegroundUploadService extends Mock implements ForegroundUploadService {}
 
@@ -32,7 +32,13 @@ void main() {
     when(() => userUploadJob.start(isUserInitiated: any(named: 'isUserInitiated'))).thenAnswer((_) async => false);
     when(() => userUploadJob.finish()).thenAnswer((_) async {});
     when(() => userUploadJob.progress(any(), any())).thenAnswer((_) async {});
-    notifier = BackupNotifier(foregroundUploadService, backgroundUploadService, UploadSpeedManager(), userUploadJob);
+    notifier = BackupNotifier(
+      foregroundUploadService,
+      backgroundUploadService,
+      UploadSpeedManager(),
+      userUploadJob,
+      MockBackupNotificationService(),
+    );
     addTearDown(() {
       if (notifier.mounted) {
         notifier.dispose();

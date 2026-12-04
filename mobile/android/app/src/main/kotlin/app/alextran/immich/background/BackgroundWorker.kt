@@ -1,6 +1,5 @@
 package app.alextran.immich.background
 
-import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.content.BroadcastReceiver
 import android.content.Context
@@ -12,13 +11,11 @@ import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
 import android.util.Log
-import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import androidx.work.ForegroundInfo
 import androidx.work.ListenableWorker
 import androidx.work.WorkerParameters
 import app.alextran.immich.MainActivity
-import app.alextran.immich.R
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
 import com.google.common.util.concurrent.SettableFuture
@@ -72,9 +69,12 @@ class BackgroundWorker(context: Context, params: WorkerParameters) :
   private var isListening = false
 
   companion object {
-    const val NOTIFICATION_CHANNEL_ID = "immich::background_worker::notif"
-    private const val NOTIFICATION_ID = 100
+    private const val NOTIFICATION_ID = BackupNotifications.RUNNING_ID
     private val activeWorker = AtomicReference<BackgroundWorker?>(null)
+
+    /** Whether a background worker runs now */
+    val isRunning: Boolean
+      get() = activeWorker.get() != null
   }
 
   override fun startWork(): ListenableFuture<Result> {
@@ -119,12 +119,7 @@ class BackgroundWorker(context: Context, params: WorkerParameters) :
         loader.startInitialization(ctx)
       }
 
-      val notificationChannel = NotificationChannel(
-        NOTIFICATION_CHANNEL_ID,
-        ctx.getString(R.string.background_worker_notification_channel_name),
-        NotificationManager.IMPORTANCE_LOW
-      )
-      notificationManager.createNotificationChannel(notificationChannel)
+      BackupNotifications.createChannel(ctx)
       val notificationConfig = BackgroundWorkerPreferences(ctx).getNotificationConfig()
       showNotification(notificationConfig.first, notificationConfig.second)
 
@@ -171,16 +166,9 @@ class BackgroundWorker(context: Context, params: WorkerParameters) :
     flutterApi?.onAndroidUpload(maxMinutesArg = 20) { handleHostResult(it) }
   }
 
-  // TODO: Move this to a separate NotificationManager class
+  // the backup's progress updates it (BackupNotifications)
   private fun showNotification(title: String, content: String) {
-    val notification = NotificationCompat.Builder(applicationContext, NOTIFICATION_CHANNEL_ID)
-      .setSmallIcon(R.drawable.notification_icon)
-      .setOnlyAlertOnce(true)
-      .setOngoing(true)
-      .setTicker(title)
-      .setContentTitle(title)
-      .setContentText(content)
-      .build()
+    val notification = BackupNotifications.buildRunning(ctx, title, content)
 
     if (isIgnoringBatteryOptimizations()) {
       foregroundFuture = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {

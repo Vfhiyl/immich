@@ -13,6 +13,7 @@ import 'package:immich_mobile/services/api.service.dart';
 import 'package:immich_mobile/services/app_settings.service.dart';
 import 'package:immich_mobile/services/auth.service.dart';
 import 'package:immich_mobile/services/background_upload.service.dart';
+import 'package:immich_mobile/services/backup_notification.service.dart';
 import 'package:immich_mobile/services/cleanup.service.dart';
 import 'package:immich_mobile/services/foreground_upload.service.dart';
 import 'package:immich_mobile/services/gcast.service.dart';
@@ -66,5 +67,7 @@ class MockBackgroundUploadService extends Mock implements BackgroundUploadServic
 class MockBackgroundWorkerLockService extends Mock implements BackgroundWorkerLockService {}
 
 class MockUserUploadJobService extends Mock implements UserUploadJobService {}
+
+class MockBackupNotificationService extends Mock implements BackupNotificationService {}
 
 class MockBackgroundWorkerFgService extends Mock implements BackgroundWorkerFgService {}

@@ -7,6 +7,8 @@ import android.content.Intent
 import android.os.Build
 import android.os.ext.SdkExtensions
 import app.alextran.immich.background.BackgroundEngineLock
+import app.alextran.immich.background.BackupNotificationApi
+import app.alextran.immich.background.BackupNotificationApiImpl
 import app.alextran.immich.background.BackgroundWorkerApiImpl
 import app.alextran.immich.background.BackgroundWorkerFgHostApi
 import app.alextran.immich.background.BackgroundWorkerLockApi
@@ -58,6 +60,7 @@ class MainActivity : FlutterFragmentActivity() {
       val backgroundEngineLockImpl = BackgroundEngineLock(ctx)
       BackgroundWorkerLockApi.setUp(messenger, backgroundEngineLockImpl)
       UserUploadApi.setUp(messenger, UserUploadApiImpl(ctx))
+      BackupNotificationApi.setUp(messenger, BackupNotificationApiImpl(ctx))
       val nativeSyncApiImpl =
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R || SdkExtensions.getExtensionVersion(Build.VERSION_CODES.R) < 1) {
           NativeSyncApiImpl26(ctx)

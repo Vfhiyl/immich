@@ -24,6 +24,7 @@ import 'package:immich_mobile/providers/infrastructure/sync.provider.dart';
 import 'package:immich_mobile/providers/user.provider.dart';
 import 'package:immich_mobile/services/api.service.dart';
 import 'package:immich_mobile/services/auth.service.dart';
+import 'package:immich_mobile/services/backup_notification.service.dart';
 import 'package:immich_mobile/services/foreground_upload.service.dart';
 import 'package:immich_mobile/services/localization.service.dart';
 import 'package:immich_mobile/utils/bootstrap.dart';
@@ -300,13 +301,27 @@ class BackgroundWorkerBgService extends BackgroundWorkerFlutterApi {
       }
 
       final uploadService = _ref?.read(foregroundUploadServiceProvider);
+      final notification = _ref?.read(backupNotificationServiceProvider);
       var failed = 0;
-      await uploadService?.uploadCandidates(
-        currentUser.id,
-        _cancellationToken,
-        callbacks: UploadCallbacks(onError: (_, _) => failed++),
-        useSequentialUpload: true,
-      );
+      try {
+        await uploadService?.uploadCandidates(
+          currentUser.id,
+          _cancellationToken,
+          callbacks: UploadCallbacks(
+            onStart: notification?.start,
+            onWaitingForWifi: notification?.waitingForWifi,
+            onProgress: (id, filename, bytes, totalBytes) => notification?.progress(id, filename, bytes, totalBytes),
+            onSuccess: (id, _) => notification?.success(id),
+            onError: (id, _) {
+              failed++;
+              notification?.failure(id);
+            },
+          ),
+          useSequentialUpload: true,
+        );
+      } finally {
+        notification?.finish();
+      }
       _logger.info("Background backup finished, $failed uploads failed");
       // Retry when at least one upload failed
       return failed > 0;

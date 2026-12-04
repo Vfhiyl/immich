@@ -34,10 +34,21 @@ class UploadCallbacks {
   final void Function(String id, String errorMessage)? onError;
   final void Function(String id, double progress)? onICloudProgress;
 
-  /// How many of the assets to back up wait for Wi-Fi (the settings do not allow mobile data for them)
+  /// How many of the assets to back up wait for Wi-Fi (the settings do not allow mobile data for them): told at the
+  /// start, and again as more of them are skipped when Wi-Fi is lost during the backup
   final void Function(int count)? onWaitingForWifi;
 
-  const UploadCallbacks({this.onProgress, this.onSuccess, this.onError, this.onICloudProgress, this.onWaitingForWifi});
+  /// A backup starts, of [total] assets (those waiting for Wi-Fi among them)
+  final void Function(int total)? onStart;
+
+  const UploadCallbacks({
+    this.onProgress,
+    this.onSuccess,
+    this.onError,
+    this.onICloudProgress,
+    this.onWaitingForWifi,
+    this.onStart,
+  });
 }
 
 final foregroundUploadServiceProvider = Provider((ref) {
@@ -93,28 +104,51 @@ class ForegroundUploadService {
     bool useSequentialUpload = false,
   }) async {
     final candidates = await _backupRepository.getCandidates(userId);
+    callbacks.onStart?.call(candidates.length);
     if (candidates.isEmpty) {
       return;
     }
 
-    final networkCapabilities = await _connectivityApi.getCapabilities();
-    final hasWifi = networkCapabilities.isUnmetered;
-    _logger.info('Network capabilities: $networkCapabilities, hasWifi/isUnmetered: $hasWifi');
+    final network = _NetworkCheck(_connectivityApi);
+    final hasWifi = await network.hasWifi(_logger);
     // not uploaded now: told, so that the app can say why
-    callbacks.onWaitingForWifi?.call(hasWifi ? 0 : candidates.where(_shouldRequireWiFi).length);
+    final predicted = hasWifi ? 0 : candidates.where(_shouldRequireWiFi).length;
+    callbacks.onWaitingForWifi?.call(predicted);
+
+    // the network is checked again before each asset that needs Wi-Fi: lost during the backup, what is left of those
+    // waits for it, as the settings say
+    var skipped = 0;
+    var told = predicted;
+    Future<bool> waitsForWifi(LocalAsset asset) async {
+      if (!_shouldRequireWiFi(asset) || await network.hasWifi(_logger)) {
+        return false;
+      }
+      skipped++;
+      if (skipped > told) {
+        told = skipped;
+        callbacks.onWaitingForWifi?.call(told);
+      }
+      return true;
+    }
 
     if (useSequentialUpload) {
-      await _uploadSequentially(items: candidates, cancelToken: cancelToken, hasWifi: hasWifi, callbacks: callbacks);
+      await _uploadSequentially(
+        items: candidates,
+        cancelToken: cancelToken,
+        shouldSkip: waitsForWifi,
+        callbacks: callbacks,
+      );
     } else {
       await _executeWithWorkerPool<LocalAsset>(
         items: candidates,
         cancelToken: cancelToken,
-        shouldSkip: (asset) {
-          final requireWifi = _shouldRequireWiFi(asset);
-          return requireWifi && !hasWifi;
-        },
+        shouldSkip: waitsForWifi,
         processItem: (asset) => uploadSingleAsset(asset, cancelToken, callbacks: callbacks),
       );
+    }
+    // those that waited, if Wi-Fi came back meanwhile fewer than told at the start
+    if (skipped != told && !cancelToken.isCompleted) {
+      callbacks.onWaitingForWifi?.call(skipped);
     }
   }
 
@@ -122,7 +156,7 @@ class ForegroundUploadService {
   Future<void> _uploadSequentially({
     required List<LocalAsset> items,
     required Completer<void> cancelToken,
-    required bool hasWifi,
+    required Future<bool> Function(LocalAsset asset) shouldSkip,
     required UploadCallbacks callbacks,
   }) async {
     await _storageRepository.clearCache();
@@ -133,9 +167,7 @@ class ForegroundUploadService {
         break;
       }
 
-      final requireWifi = _shouldRequireWiFi(asset);
-      if (requireWifi && !hasWifi) {
-        _logger.warning('Skipping upload for ${asset.id} because it requires WiFi');
+      if (await shouldSkip(asset)) {
         continue;
       }
 
@@ -209,7 +241,7 @@ class ForegroundUploadService {
     required List<T> items,
     required Completer<void>? cancelToken,
     required Future<void> Function(T item) processItem,
-    bool Function(T item)? shouldSkip,
+    Future<bool> Function(T item)? shouldSkip,
     int concurrentWorkers = 3,
   }) async {
     await _storageRepository.clearCache();
@@ -231,7 +263,7 @@ class ForegroundUploadService {
 
         final item = items[index];
 
-        if (shouldSkip?.call(item) ?? false) {
+        if (await shouldSkip?.call(item) ?? false) {
           continue;
         }
 
@@ -483,5 +515,32 @@ class ForegroundUploadService {
       return false;
     }
     return true;
+  }
+}
+
+/// Whether the phone is on Wi-Fi (an unmetered network), asked again at most every [_interval]: a backup that skips
+/// many assets waiting for Wi-Fi asks once, not for each
+class _NetworkCheck {
+  _NetworkCheck(this._api);
+
+  final ConnectivityApi _api;
+  static const _interval = Duration(seconds: 1);
+  final _asked = Stopwatch();
+  bool _hasWifi = false;
+
+  Future<bool> hasWifi(Logger logger) async {
+    if (_asked.isRunning && _asked.elapsed < _interval) {
+      return _hasWifi;
+    }
+    final capabilities = await _api.getCapabilities();
+    final hasWifi = capabilities.isUnmetered;
+    if (!_asked.isRunning || hasWifi != _hasWifi) {
+      logger.info('Network capabilities: $capabilities, hasWifi/isUnmetered: $hasWifi');
+    }
+    _hasWifi = hasWifi;
+    _asked
+      ..reset()
+      ..start();
+    return hasWifi;
   }
 }

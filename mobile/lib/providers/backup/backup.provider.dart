@@ -12,6 +12,7 @@ import 'package:immich_mobile/providers/infrastructure/db.provider.dart';
 import 'package:immich_mobile/providers/infrastructure/platform.provider.dart';
 import 'package:immich_mobile/providers/user.provider.dart';
 import 'package:immich_mobile/services/background_upload.service.dart';
+import 'package:immich_mobile/services/backup_notification.service.dart';
 import 'package:immich_mobile/services/foreground_upload.service.dart';
 import 'package:immich_mobile/utils/upload_speed_calculator.dart';
 import 'package:logging/logging.dart';
@@ -60,6 +61,7 @@ final backupProvider = StateNotifierProvider<BackupNotifier, BackupState>((ref) 
     ref.watch(backgroundUploadServiceProvider),
     UploadSpeedManager(),
     ref.watch(userUploadJobServiceProvider),
+    ref.watch(backupNotificationServiceProvider),
   );
 });
 
@@ -69,6 +71,7 @@ class BackupNotifier extends StateNotifier<BackupState> {
     this._backgroundUploadService,
     this._uploadSpeedManager,
     this._userUploadJob,
+    this._notification,
   ) : super(
         const BackupState(
           totalCount: 0,
@@ -87,6 +90,7 @@ class BackupNotifier extends StateNotifier<BackupState> {
   final BackgroundUploadService _backgroundUploadService;
   final UploadSpeedManager _uploadSpeedManager;
   final UserUploadJobService _userUploadJob;
+  final BackupNotificationService _notification;
   Completer<void>? _cancelToken;
   bool _continuesInBackground = false;
 
@@ -156,7 +160,7 @@ class BackupNotifier extends StateNotifier<BackupState> {
   Future<void> startForegroundBackup(String userId, {bool isUserInitiated = false}) async {
     // Cancel any existing backup before starting a new one
     if (_cancelToken != null) {
-      stopForegroundBackup(reason: "restarting the backup");
+      stopForegroundBackup(reason: "restarting the backup", silently: true);
     }
 
     state = state.copyWith(error: BackupError.none);
@@ -198,6 +202,11 @@ class BackupNotifier extends StateNotifier<BackupState> {
           onError: _handleForegroundBackupError,
           onICloudProgress: _handleICloudProgress,
           onWaitingForWifi: _handleWaitingForWifi,
+          onStart: (total) {
+            if (identical(_cancelToken, cancelToken)) {
+              _notification.start(total);
+            }
+          },
         ),
       );
     } finally {
@@ -205,11 +214,13 @@ class BackupNotifier extends StateNotifier<BackupState> {
       if (identical(_cancelToken, cancelToken)) {
         _cancelToken = null;
         _endBackgroundJob();
+        _notification.finish();
       }
     }
   }
 
   void _handleWaitingForWifi(int count) {
+    _notification.waitingForWifi(count);
     if (mounted) {
       state = state.copyWith(waitingForWifiCount: count);
     }
@@ -249,13 +260,16 @@ class BackupNotifier extends StateNotifier<BackupState> {
     }
   }
 
-  void stopForegroundBackup({required String reason}) {
+  /// [silently]: the user stopped it (turned backup off, or changed what it backs up), its notification goes without
+  /// telling that it paused
+  void stopForegroundBackup({required String reason, bool silently = false}) {
     if (_cancelToken != null) {
       _logger.info("Foreground backup cancelled: $reason");
     }
     _cancelToken?.complete();
     _cancelToken = null;
     _endBackgroundJob();
+    _notification.finish(silently: silently);
     _uploadSpeedManager.clear();
     state = state.copyWith(uploadItems: {}, iCloudDownloadProgress: {}, waitingForWifiCount: 0);
   }
@@ -277,6 +291,7 @@ class BackupNotifier extends StateNotifier<BackupState> {
       return;
     }
 
+    _notification.progress(localAssetId, filename, bytes, totalBytes);
     final progress = totalBytes > 0 ? bytes / totalBytes : 0.0;
     final networkSpeedAsString = _uploadSpeedManager.updateProgress(localAssetId, bytes, totalBytes);
     final currentItem = state.uploadItems[localAssetId];
@@ -314,6 +329,7 @@ class BackupNotifier extends StateNotifier<BackupState> {
       _logger.warning("Skip _handleForegroundBackupSuccess: notifier disposed");
       return;
     }
+    _notification.success(localAssetId);
     state = state.copyWith(backupCount: state.backupCount + 1, remainderCount: state.remainderCount - 1);
     _uploadSpeedManager.removeTask(localAssetId);
     _jobDone.add(localAssetId);
@@ -325,6 +341,7 @@ class BackupNotifier extends StateNotifier<BackupState> {
   }
 
   void _handleForegroundBackupError(String localAssetId, String errorMessage) {
+    _notification.failure(localAssetId);
     final currentItem = state.uploadItems[localAssetId];
     if (currentItem != null) {
       state = state.copyWith(

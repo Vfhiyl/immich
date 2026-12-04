@@ -315,6 +315,37 @@ void main() {
       verifyZeroInteractions(mockUploadRepository);
     });
 
+    test('waits for Wi-Fi with what is left when Wi-Fi is lost during the backup', () async {
+      when(
+        () => mockBackupRepository.getCandidates('user-1'),
+      ).thenAnswer((_) async => [LocalAssetStub.image1, LocalAssetStub.image2]);
+      final networks = [
+        [NetworkCapability.unmetered],
+        [NetworkCapability.cellular],
+      ];
+      when(
+        () => mockConnectivityApi.getCapabilities(),
+      ).thenAnswer((_) async => networks.length > 1 ? networks.removeAt(0) : networks.first);
+      when(() => mockStorageRepository.clearCache()).thenAnswer((_) async {});
+      // the first asset takes longer than the network is trusted for without asking again
+      when(
+        () => mockStorageRepository.getAssetEntityForAsset(LocalAssetStub.image1),
+      ).thenAnswer((_) => Future.delayed(const Duration(milliseconds: 1100), () => null));
+      final waiting = <int>[];
+      final started = <int>[];
+
+      await sut.uploadCandidates(
+        'user-1',
+        Completer<void>(),
+        callbacks: UploadCallbacks(onWaitingForWifi: waiting.add, onStart: started.add),
+        useSequentialUpload: true,
+      );
+
+      expect(started, [2]);
+      expect(waiting, [0, 1]);
+      verifyNever(() => mockStorageRepository.getAssetEntityForAsset(LocalAssetStub.image2));
+    });
+
     test('tells that nothing waits on Wi-Fi', () async {
       when(() => mockBackupRepository.getCandidates('user-1')).thenAnswer((_) async => [LocalAssetStub.image1]);
       when(() => mockConnectivityApi.getCapabilities()).thenAnswer((_) async => [NetworkCapability.unmetered]);

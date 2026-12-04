@@ -125,7 +125,7 @@ class _BackupAlbumSelectionPageState extends ConsumerState<BackupAlbumSelectionP
             // Waits for hashing to be cancelled before starting a new one
             unawaited(nativeSync.cancelHashing().whenComplete(() => backgroundSync.hashAssets()));
             if (isBackupEnabled) {
-              backupNotifier.stopForegroundBackup(reason: "backup albums updated");
+              backupNotifier.stopForegroundBackup(reason: "backup albums updated", silently: true);
               unawaited(
                 backgroundSync.syncRemote().then((success) {
                   if (success) {
