@@ -7,7 +7,7 @@ import { pipeline } from 'node:stream/promises';
 import { parseArgs } from 'node:util';
 import { StorageCore } from 'src/cores/storage.core.js';
 import { StorageBackendRole } from 'src/enum.js';
-import { createVerifyingStream } from 'src/repositories/blob-store.js';
+import { chainStreams, createVerifyingStream } from 'src/repositories/blob-store.js';
 import { LoggingRepository } from 'src/repositories/logging.repository.js';
 import { RecordedFile, StorageBackendRepository, readBlob } from 'src/repositories/storage-backend.repository.js';
 import { DB } from 'src/schema/index.js';
@@ -367,7 +367,8 @@ export class Exporter {
     const source = this.backends.resolve(file);
     const content =
       'path' in source
-        ? createReadStream(source.path).pipe(
+        ? chainStreams(
+            createReadStream(source.path),
             createVerifyingStream(source.path, {
               length: file.size === null ? undefined : Number(file.size),
               sha1: asset.checksum ?? undefined,

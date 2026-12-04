@@ -16,6 +16,7 @@ import {
   BlobUploadOptions,
   BlobUploadPart,
   UploadedPart,
+  chainStreams,
   createVerifyingStream,
   resolveBlobRange,
 } from 'src/repositories/blob-store.js';
@@ -421,17 +422,10 @@ export class EncryptedBlobStore implements BlobStore {
         callback(index > last ? null : new BlobIntegrityError(key, `the blob ends before chunk ${index}`));
       },
     });
-    encrypted.on('error', (error) => decrypt.destroy(error));
-
-    const plaintext = encrypted.pipe(decrypt);
     const sha1 = range ? undefined : expect.sha1;
-    if (!sha1) {
-      return plaintext;
-    }
-
-    const verifier = createVerifyingStream(key, { length: size, sha1 });
-    plaintext.on('error', (error) => verifier.destroy(error));
-    return plaintext.pipe(verifier);
+    return sha1
+      ? chainStreams(encrypted, decrypt, createVerifyingStream(key, { length: size, sha1 }))
+      : chainStreams(encrypted, decrypt);
   }
 
   /**

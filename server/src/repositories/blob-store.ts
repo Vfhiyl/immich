@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { Transform } from 'node:stream';
+import { Readable, Transform, pipeline } from 'node:stream';
 
 /**
 Storage-agnostic access to file contents ("blobs") addressed by an opaque key.
@@ -225,6 +225,17 @@ export const resolveBlobRange = (key: string, range: BlobRange, size: number) =>
 
   return { start: range.start, end, length: end - range.start + 1 };
 };
+
+/**
+`source` piped through `stages`, returned as the last of them, as a store returns what it reads: an error in any of
+them destroys all, and so does a consumer destroying the last (as when a client goes away), which closes the source (a
+connection to a store) at once rather than when it times out (120 s). Each of them is listened on, so that an error
+that comes before a consumer listens (or when none ever will) fails the read rather than the server: with `.pipe()`
+the last of them had no listener of its own, and a read nobody consumed crashed the server when its connection timed
+out (stream.pipeline; the consumer sees the error on the last stream)
+*/
+export const chainStreams = (source: NodeJS.ReadableStream, ...stages: Transform[]): Readable =>
+  pipeline([source, ...stages], () => {}) as unknown as Readable;
 
 /**
 Pass-through stream that fails at the end of the data when the number of bytes or the SHA-1 does not match.

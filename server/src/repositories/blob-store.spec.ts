@@ -1,11 +1,13 @@
 import { createHash } from 'node:crypto';
-import { Readable } from 'node:stream';
+import { PassThrough, Readable, Writable } from 'node:stream';
 import { buffer } from 'node:stream/consumers';
+import { pipeline } from 'node:stream/promises';
 import {
   BlobIntegrityError,
   BlobRangeError,
   assertValidBlobKey,
   assertValidBlobPrefix,
+  chainStreams,
   createVerifyingStream,
   resolveBlobRange,
 } from 'src/repositories/blob-store.js';
@@ -14,6 +16,16 @@ const sha1 = (value: string | Buffer) => createHash('sha1').update(value).digest
 
 const readThrough = (chunks: string[], expected: { length?: number; sha1?: Buffer }) =>
   buffer(Readable.from(chunks.map((chunk) => Buffer.from(chunk))).pipe(createVerifyingStream('key', expected)));
+
+// a source that sent some data and then stalls, as the response of a store nobody reads any more
+const stalling = () => {
+  const source = new Readable({ read() {} });
+  for (let chunk = 0; chunk < 64; chunk++) {
+    source.push(Buffer.alloc(64 * 1024));
+  }
+  return source;
+};
+const closed = (stream: Readable) => new Promise((resolve) => stream.once('close', resolve));
 
 describe('blob store helpers', () => {
   describe(assertValidBlobKey.name, () => {
@@ -101,6 +113,41 @@ describe('blob store helpers', () => {
 
     it('should verify an empty stream', async () => {
       await expect(readThrough([], { length: 0, sha1: sha1('') })).resolves.toEqual(Buffer.alloc(0));
+    });
+  });
+
+  describe(chainStreams.name, () => {
+    it('should fail a read nobody consumes when its source fails later, not the server', async () => {
+      // a client gone before the read is sent: the response is destroyed, and pipeline() does not take the read
+      const source = stalling();
+      const read = chainStreams(chainStreams(source, new PassThrough()), new PassThrough());
+      const response = new Writable({ write: (_chunk, _encoding, callback) => callback() });
+      response.destroy();
+      await expect(pipeline(read, response)).rejects.toThrow();
+
+      // the connection to the store times out
+      const timeout = new Error('the request socket timed out');
+      source.destroy(timeout);
+      await closed(read);
+      expect(read.errored).toBe(timeout);
+    });
+
+    it('should close its source when its consumer destroys it', async () => {
+      const source = stalling();
+      const read = chainStreams(chainStreams(source, new PassThrough()), new PassThrough());
+      read.destroy();
+      await closed(source);
+      expect(source.destroyed).toBe(true);
+    });
+
+    it('should pass the data and the errors of its stages on', async () => {
+      const chunks = () => Readable.from([Buffer.from('ab'), Buffer.from('c')]);
+      await expect(buffer(chainStreams(chunks(), createVerifyingStream('key', { length: 3 })))).resolves.toEqual(
+        Buffer.from('abc'),
+      );
+      await expect(buffer(chainStreams(chunks(), createVerifyingStream('key', { length: 4 })))).rejects.toThrow(
+        BlobIntegrityError,
+      );
     });
   });
 });

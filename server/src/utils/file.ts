@@ -2,6 +2,7 @@ import { NotFoundException, StreamableFile } from '@nestjs/common';
 import { NextFunction, Response } from 'express';
 import { access, constants } from 'node:fs/promises';
 import { basename, extname } from 'node:path';
+import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { promisify } from 'node:util';
 import { CacheControl } from 'src/enum.js';
@@ -150,8 +151,23 @@ const sendBlob = async (res: Response, blob: RemoteBlob) => {
     return;
   }
 
-  const stream = await readBlob(blob, range ?? undefined);
-  await pipeline(stream, res);
+  // a client that went away (as one leaving a video before it plays) is sent nothing; the read is closed, which closes
+  // the connection to the store, rather than left open with nothing to consume it: pipeline() does not take a source
+  // it cannot pipe to a closed response
+  if (res.destroyed) {
+    return;
+  }
+  const stream = (await readBlob(blob, range ?? undefined)) as Readable;
+  if (res.destroyed) {
+    stream.destroy();
+    return;
+  }
+  try {
+    await pipeline(stream, res);
+  } catch (error) {
+    stream.destroy();
+    throw error;
+  }
 };
 
 export const asStreamableFile = ({ stream, type, disposition, length }: ImmichReadStream) => {

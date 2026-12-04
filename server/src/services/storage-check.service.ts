@@ -23,7 +23,7 @@ import {
   StorageCheckStatus,
   StorageIssueKind,
 } from 'src/enum.js';
-import { BlobIntegrityError, createVerifyingStream } from 'src/repositories/blob-store.js';
+import { BlobIntegrityError, chainStreams, createVerifyingStream } from 'src/repositories/blob-store.js';
 import { readBlob } from 'src/repositories/storage-backend.repository.js';
 import { FoundIssue, ListedBlob, VerifiableFile } from 'src/repositories/storage-check.repository.js';
 import { ReplicaSource, TRACKED_REPLICA_ROLES, toListingId } from 'src/repositories/storage-replica.repository.js';
@@ -491,7 +491,8 @@ export class StorageCheckService extends BaseService {
       const source = this.storageBackendRepository.resolve(recorded);
       const content =
         'path' in source
-          ? createReadStream(source.path).pipe(
+          ? chainStreams(
+              createReadStream(source.path),
               createVerifyingStream(key, { length: file.size ?? undefined, sha1: file.checksum ?? undefined }),
             )
           : await readBlob(source.blob);

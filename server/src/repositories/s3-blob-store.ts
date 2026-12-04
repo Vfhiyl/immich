@@ -35,6 +35,7 @@ import {
   UploadedPart,
   assertValidBlobKey,
   assertValidBlobPrefix,
+  chainStreams,
   createVerifyingStream,
 } from 'src/repositories/blob-store.js';
 import type { StorageRequest } from 'src/utils/storage-metering.js';
@@ -201,8 +202,7 @@ export class S3BlobStore implements BlobStore {
       }
 
       const verifier = createVerifyingStream(key, { length, sha1: range ? undefined : expect?.sha1 });
-      stream.on('error', (error) => verifier.destroy(error));
-      return stream.pipe(verifier);
+      return chainStreams(stream, verifier);
     } catch (error) {
       stream.destroy();
       throw error;
