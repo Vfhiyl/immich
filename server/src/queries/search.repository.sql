@@ -497,18 +497,14 @@ where
         and f_unaccent (o.text) %>> f_unaccent ($5)
     )
   )
-set
-  local enable_indexscan = off
 select
   reltuples as rows,
-  biases."meanBias",
-  biases."minBias"
+  biases."meanBias"
 from
   pg_class,
   (
     select
-      avg(bias) as "meanBias",
-      min(bias) as "minBias"
+      avg(bias) as "meanBias"
     from
       smart_search
   ) biases

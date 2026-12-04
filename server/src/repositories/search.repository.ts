@@ -3,6 +3,7 @@ import {
   sql,
   type Kysely,
   type OrderByDirection,
+  type RawBuilder,
   type SelectQueryBuilder,
   type Selectable,
   type ShallowDehydrateObject,
@@ -249,10 +250,9 @@ any short Chinese query) are lowered by how similar they are to queries in gener
 bias the mean similarity to the `neighbours` nearest words of a fixed bank (Nearest Neighbor Normalization, EMNLP
 2024; see SmartSearchTable.bias). Measured (misc/measure/search-hubs.py, cards of big words added to COCO): with
 weight 1.25 and 128 words, a card passed the cut-off for 1% of Chinese queries rather than 88% (SigLIP2), and F1 rose
-from 0.43 to 0.54 in Chinese, 0.51 to 0.54 in English (ViT-B-32). The nearest by the vector index are ranked again,
-`candidates` of them at first (see searchNearestByText)
+from 0.43 to 0.54 in Chinese, 0.51 to 0.54 in English (ViT-B-32). Every photo is compared (see searchNearestByText)
 */
-export const SMART_SEARCH_DEBIAS = { weight: 1.25, neighbours: 128, candidates: 1000 };
+export const SMART_SEARCH_DEBIAS = { weight: 1.25, neighbours: 128 };
 
 /** The distance of a photo to a query once its bias is taken off (photos without one yet: the mean bias) */
 const debiased = (embedding: string, meanBias: number) =>
@@ -260,21 +260,20 @@ const debiased = (embedding: string, meanBias: number) =>
 
 /**
 The largest (debiased) distance of a search by text, from the mean and spread of its distances over the library, and
-the mean and least bias: the whole
+the mean bias: the whole
 library when it is not much larger than the sample (or unknown), else a sample of its rows at random, not of its
 pages (SYSTEM) cut by a LIMIT, which takes the rows first on the disk (a reported library of 4,426 photos showed up to
 44% more photos than by all of them)
 */
 const getSmartSearchCutOff = async (trx: Kysely<DB>, embedding: string) => {
   const { sample, deviations } = SMART_SEARCH_CUTOFF;
-  const { rows: tables } = await sql<{ rows: number; meanBias: number | null; minBias: number | null }>`
-    select reltuples as rows, biases."meanBias", biases."minBias"
-    from pg_class, (select avg(bias) as "meanBias", min(bias) as "minBias" from smart_search) biases
+  const { rows: tables } = await sql<{ rows: number; meanBias: number | null }>`
+    select reltuples as rows, biases."meanBias"
+    from pg_class, (select avg(bias) as "meanBias" from smart_search) biases
     where oid = 'smart_search'::regclass
   `.execute(trx);
   const library = Number(tables[0]?.rows ?? -1);
   const meanBias = Number(tables[0]?.meanBias ?? 0);
-  const minBias = Math.min(Number(tables[0]?.minBias ?? 0), meanBias);
   const share = library > sample * 1.5 ? (100 * sample) / library : undefined;
   const { rows } = await sql<{ mean: number | null; deviation: number | null }>`
     select avg(${debiased(embedding, meanBias)}) as mean, stddev_pop(${debiased(embedding, meanBias)}) as deviation
@@ -284,7 +283,7 @@ const getSmartSearchCutOff = async (trx: Kysely<DB>, embedding: string) => {
   if (mean === null || deviation === null) {
     return;
   }
-  return { maxDistance: Number(mean) - deviations * Number(deviation), meanBias, minBias };
+  return { maxDistance: Number(mean) - deviations * Number(deviation), meanBias };
 };
 
 /**
@@ -321,43 +320,44 @@ const searchNearest = async (
 };
 
 /**
-The ids of the photos of a search by text, as searchNearest, those within the cut-off by their debiased distance, in
-its order. A photo's debiased distance is at least its distance + weight * the least bias, so every photo within the
-cut-off is among the nearest by the index up to that distance: SMART_SEARCH_DEBIAS.candidates of them are taken, twice
-as many while the farthest is not past it, the same photos whichever the page. Without a distance filter in the query
-(see searchNearest), and put in order here
+The ids of the photos of a search by text (its filters in `search`, joined with smart_search), those within the cut-off
+by their debiased distance, nearest first, `take` of them from `skip` (and one more, to tell a next page); without
+those `excluded` (a condition on the asset, evaluated on those within the cut-off only). Every photo is compared, in
+one query: the vector index orders by the distance, not by the debiased one, and the nearest by it up to where no
+photo past them could be within the cut-off are most of a library (a reported one of 6,867 photos: 6,407, for 125
+shown), which took twice as many at each of up to 5 queries (4-6 s). Measured on 70,000 photos, 15 queries: the same
+photos in the same order, in a tenth of the time
 */
 const searchNearestByText = async (
   trx: Kysely<DB>,
   search: SelectQueryBuilder<DB, 'asset' | 'smart_search', object>,
   embedding: string,
   { skip, take }: { skip: number; take: number },
+  excluded?: RawBuilder<SqlBool>,
 ) => {
   const cutOff = await getSmartSearchCutOff(trx, embedding);
   if (!cutOff) {
     return [];
   }
-  const { maxDistance, meanBias, minBias } = cutOff;
-  const farthest = maxDistance - SMART_SEARCH_DEBIAS.weight * minBias;
-  for (let limit = SMART_SEARCH_DEBIAS.candidates; ; limit *= 2) {
-    const rows = await search
-      .select([
-        'asset.id as id',
-        sql<number>`smart_search.embedding <=> ${embedding}`.as('distance'),
-        debiased(embedding, meanBias).as('debiased'),
-      ])
-      .orderBy(sql`smart_search.embedding <=> ${embedding}`)
-      .limit(limit)
-      .execute();
-    if (rows.length === limit && rows.every(({ distance }) => distance <= farthest)) {
-      continue;
-    }
-    return rows
-      .filter(({ debiased }) => debiased <= maxDistance)
-      .toSorted((a, b) => a.debiased - b.debiased || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
-      .slice(skip, skip + take + 1)
-      .map(({ id }) => id as string);
-  }
+  const { maxDistance, meanBias } = cutOff;
+  const rows = await trx
+    .with(
+      (cte) => cte('nearest').materialized(),
+      () =>
+        search
+          .select(['asset.id as id', debiased(embedding, meanBias).as('debiased')])
+          .where(debiased(embedding, meanBias), '<=', maxDistance),
+    )
+    .selectFrom('nearest')
+    .innerJoin('asset', 'asset.id', 'nearest.id')
+    .$if(!!excluded, (qb) => qb.where((eb) => eb.not(excluded!)))
+    .select('nearest.id')
+    .orderBy('nearest.debiased')
+    .orderBy('nearest.id')
+    .limit(take + 1)
+    .offset(skip)
+    .execute();
+  return rows.map(({ id }) => id as string);
 };
 
 /**
@@ -503,15 +503,9 @@ export class SearchRepository {
     }
 
     return this.db.transaction().execute(async (trx) => {
-      const rows = pagination.page * pagination.size + 1;
-      await setVectorSearch(
-        trx,
-        VectorIndex.Clip,
-        options.cutOff ? Math.max(rows, SMART_SEARCH_DEBIAS.candidates) : rows,
-        {
-          exact: true,
-        },
-      );
+      if (!options.cutOff) {
+        await setVectorSearch(trx, VectorIndex.Clip, pagination.page * pagination.size + 1, { exact: true });
+      }
       const joined = () =>
         searchAssetBuilderLegacy(trx, options).innerJoin('smart_search', 'asset.id', 'smart_search.assetId');
       const ids = await (options.cutOff ? searchNearestByText : searchNearest)(trx, joined(), options.embedding, {
@@ -842,14 +836,12 @@ export class SearchRepository {
       let visualIds: string[] = [];
       if (options.embedding && !hasNextPage) {
         const visualTake = take - textIds.length;
-        await setVectorSearch(trx, VectorIndex.Clip, SMART_SEARCH_DEBIAS.candidates, { exact: true });
         const ids = await searchNearestByText(
           trx,
-          filtered(trx)
-            .innerJoin('smart_search', 'asset.id', 'smart_search.assetId')
-            .where((eb) => eb.not(matches)),
+          filtered(trx).innerJoin('smart_search', 'asset.id', 'smart_search.assetId'),
           options.embedding,
           { skip: Math.max(0, skip - texts), take: visualTake },
+          matches,
         );
         hasNextPage = ids.length > visualTake;
         visualIds = ids.slice(0, visualTake);
@@ -961,15 +953,9 @@ export class SearchRepository {
     scope: AssetSearchScope,
   ) {
     return this.db.transaction().execute(async (trx) => {
-      const rows = (pagination.skip ?? 0) + pagination.take + 1;
-      await setVectorSearch(
-        trx,
-        VectorIndex.Clip,
-        options.cutOff ? Math.max(rows, SMART_SEARCH_DEBIAS.candidates) : rows,
-        {
-          exact: true,
-        },
-      );
+      if (!options.cutOff) {
+        await setVectorSearch(trx, VectorIndex.Clip, (pagination.skip ?? 0) + pagination.take + 1, { exact: true });
+      }
       const joined = () =>
         searchAssetBuilder(trx, options, scope).innerJoin('smart_search', 'asset.id', 'smart_search.assetId');
       const ids = await (options.cutOff ? searchNearestByText : searchNearest)(trx, joined(), options.embedding, {

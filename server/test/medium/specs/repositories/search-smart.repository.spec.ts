@@ -2,7 +2,7 @@ import { Kysely, sql } from 'kysely';
 import { AssetVisibility, SearchMatch, VectorIndex } from 'src/enum.js';
 import { setVectorSearch } from 'src/repositories/database.repository.js';
 import { LoggingRepository } from 'src/repositories/logging.repository.js';
-import { SMART_SEARCH_CUTOFF, SMART_SEARCH_DEBIAS, SearchRepository } from 'src/repositories/search.repository.js';
+import { SMART_SEARCH_CUTOFF, SearchRepository } from 'src/repositories/search.repository.js';
 import { DB } from 'src/schema/index.js';
 import { BaseService } from 'src/services/base.service.js';
 import { newMediumService } from 'test/medium.factory.js';
@@ -262,7 +262,7 @@ describe('smart search', () => {
       expect(await sut.getWithoutBias(100)).toHaveLength(40);
     }, 180_000);
 
-    it('should show the same photos page by page as at once, however many photos it ranks again', async () => {
+    it('should show the same photos page by page as at once, ranked by their debiased distance', async () => {
       const { db, user, sut } = await setup(2031, library);
       await withBias(db, sut);
       const byPage = async (size: number) => {
@@ -280,14 +280,7 @@ describe('smart search', () => {
       };
 
       const atOnce = await byPage(250);
-      const candidates = SMART_SEARCH_DEBIAS.candidates;
-      SMART_SEARCH_DEBIAS.candidates = 4;
-      try {
-        expect(await byPage(250)).toEqual(atOnce);
-        expect(await byPage(7)).toEqual(atOnce);
-      } finally {
-        SMART_SEARCH_DEBIAS.candidates = candidates;
-      }
+      expect(await byPage(7)).toEqual(atOnce);
       expect(atOnce.length).toBeGreaterThanOrEqual(30);
     }, 180_000);
   });
