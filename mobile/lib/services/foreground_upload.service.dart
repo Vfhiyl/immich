@@ -431,7 +431,8 @@ class ForegroundUploadService {
       if (result.isSuccess && result.remoteAssetId != null) {
         await _handleUploadSuccess(asset, result.remoteAssetId!, callbacks);
       } else if (result.isCancelled) {
-        shouldAbortUpload = true;
+        // its own cancel token was completed, which stops its own run: not the service's flag, which a restarted
+        // backup shares, and which would stop that one too when this upload ends after it began
       } else if (result.errorMessage != null) {
         _logger.severe(
           () =>

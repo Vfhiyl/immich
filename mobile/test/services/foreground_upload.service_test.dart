@@ -296,6 +296,61 @@ void main() {
   });
 
   group('uploadCandidates', () {
+    test('a restarted backup goes on when an upload of the stopped one ends cancelled', () async {
+      final stopped = Completer<void>();
+      final firstEnds = Completer<UploadResult>();
+      final secondGoesOn = Completer<void>();
+      final uploaded = <String>[];
+      for (final asset in [LocalAssetStub.image1, LocalAssetStub.image2]) {
+        final entity = MockAssetEntity();
+        when(() => entity.isLivePhoto).thenReturn(false);
+        when(() => mockStorageRepository.getAssetEntityForAsset(asset)).thenAnswer((_) async => entity);
+        when(() => mockStorageRepository.isAssetAvailableLocally(asset.id)).thenAnswer((_) async => true);
+        when(() => mockStorageRepository.getFileForAsset(asset.id)).thenAnswer((_) async => File('/${asset.name}'));
+        when(() => mockAssetMediaRepository.getOriginalFilename(asset.id)).thenAnswer((_) async => asset.name);
+      }
+      when(() => mockStorageRepository.clearCache()).thenAnswer((_) async {});
+      when(() => mockConnectivityApi.getCapabilities()).thenAnswer((_) async => [NetworkCapability.unmetered]);
+      when(
+        () => mockUploadRepository.uploadFile(
+          file: any(named: 'file'),
+          originalFileName: any(named: 'originalFileName'),
+          fields: any(named: 'fields'),
+          cancelToken: any(named: 'cancelToken'),
+          onProgress: any(named: 'onProgress'),
+          logContext: any(named: 'logContext'),
+          resumeKey: any(named: 'resumeKey'),
+        ),
+      ).thenAnswer((invocation) async {
+        final key = invocation.namedArguments[#resumeKey] as String;
+        if (identical(invocation.namedArguments[#cancelToken], stopped)) {
+          return firstEnds.future;
+        }
+        if (uploaded.isEmpty) {
+          // the stopped backup's upload ends while the restarted one uploads its first asset
+          await secondGoesOn.future;
+        }
+        uploaded.add(key);
+        return UploadResult.success(remoteAssetId: 'remote-$key');
+      });
+
+      // the backup that is stopped: one of its uploads still runs
+      final first = sut.uploadSingleAsset(LocalAssetStub.image1, stopped, callbacks: const UploadCallbacks());
+      // the backup that starts again, one asset after the other
+      when(
+        () => mockBackupRepository.getCandidates('user-1'),
+      ).thenAnswer((_) async => [LocalAssetStub.image1, LocalAssetStub.image2]);
+      final second = sut.uploadCandidates('user-1', Completer<void>(), useSequentialUpload: true);
+      await pumpEventQueue();
+      stopped.complete();
+      firstEnds.complete(UploadResult.cancelled());
+      await first;
+      secondGoesOn.complete();
+      await second;
+
+      expect(uploaded, [LocalAssetStub.image1.localId, LocalAssetStub.image2.localId]);
+    });
+
     test('tells how many assets wait for Wi-Fi, and does not upload them on mobile data', () async {
       when(
         () => mockBackupRepository.getCandidates('user-1'),
