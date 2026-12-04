@@ -310,7 +310,7 @@ class BackgroundWorkerBgService extends BackgroundWorkerFlutterApi {
           callbacks: UploadCallbacks(
             onStart: notification?.start,
             onWaitingForWifi: notification?.waitingForWifi,
-            onProgress: (id, filename, bytes, totalBytes) => notification?.progress(id, filename, bytes, totalBytes),
+            onProgress: (id, _, bytes, totalBytes) => notification?.progress(id, bytes, totalBytes),
             onSuccess: (id, _) => notification?.success(id),
             onError: (id, _) {
               failed++;

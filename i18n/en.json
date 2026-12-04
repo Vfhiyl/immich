@@ -938,7 +938,6 @@
   "backup_notification_paused_left": "{count} left, backed up the next time the app or the background backup runs",
   "backup_notification_running": "Backing up {done} of {total}",
   "backup_notification_uploaded": "{count} uploaded",
-  "backup_notification_uploading": "Uploading {filename}",
   "backup_notification_waiting_wifi": "Waiting for Wi-Fi",
   "backup_notification_waiting_wifi_count": "{count} waiting for Wi-Fi",
   "backup_notification_waiting_wifi_left": "{count} waiting for Wi-Fi: the backup settings do not allow mobile data for them",

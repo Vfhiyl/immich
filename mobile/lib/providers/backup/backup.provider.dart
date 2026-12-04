@@ -291,7 +291,7 @@ class BackupNotifier extends StateNotifier<BackupState> {
       return;
     }
 
-    _notification.progress(localAssetId, filename, bytes, totalBytes);
+    _notification.progress(localAssetId, bytes, totalBytes);
     final progress = totalBytes > 0 ? bytes / totalBytes : 0.0;
     final networkSpeedAsString = _uploadSpeedManager.updateProgress(localAssetId, bytes, totalBytes);
     final currentItem = state.uploadItems[localAssetId];

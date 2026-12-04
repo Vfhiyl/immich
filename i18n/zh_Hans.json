@@ -675,7 +675,6 @@
   "backup_notification_paused_left": "剩余 {count} 项，下次打开 App 或后台备份时继续",
   "backup_notification_running": "正在备份 {done}/{total}",
   "backup_notification_uploaded": "已上传 {count} 项",
-  "backup_notification_uploading": "正在上传 {filename}",
   "backup_notification_waiting_wifi": "等待 Wi-Fi",
   "backup_notification_waiting_wifi_count": "{count} 项等待 Wi-Fi",
   "backup_notification_waiting_wifi_left": "{count} 项等待 Wi-Fi：备份设置未允许它们使用移动数据",

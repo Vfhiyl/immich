@@ -10,7 +10,8 @@ final backupNotificationServiceProvider = Provider((_) => BackupNotificationServ
 
 /// The state of a backup in the notification bar (Android), whichever runs it: the app while it is open, or the
 /// background worker. While it runs, a notification the user cannot dismiss: how many files are backed up of how many,
-/// what is uploading, how many wait for Wi-Fi or failed. When it ends, one the user can dismiss: done, failed, paused
+/// how many are left, how many wait for Wi-Fi or failed, a bar (a large file moves it as it uploads); updated at most
+/// once a second, as the user reads it. When it ends, one the user can dismiss: done, failed, paused
 /// (stopped with files left), or waiting for Wi-Fi (the settings do not allow mobile data for the files left)
 class BackupNotificationService {
   BackupNotificationService(this._api, {bool? isEnabled}) : _isEnabled = isEnabled ?? CurrentPlatform.isAndroid;
@@ -19,7 +20,8 @@ class BackupNotificationService {
   final bool _isEnabled;
   final _log = Logger('BackupNotificationService');
 
-  /// Often enough to show the backup moving, well within the updates Android accepts of an app (a few a second)
+  /// Often enough to show the backup moving, seldom enough to read it calmly (and well within the updates Android
+  /// accepts of an app, a few a second): only the first update is shown at once
   static const _interval = Duration(seconds: 1);
 
   bool _isRunning = false;
@@ -27,7 +29,9 @@ class BackupNotificationService {
   int _waitingForWifi = 0;
   int _failed = 0;
   final _done = <String>{};
-  final _uploading = <String, ({String filename, double progress})>{};
+
+  /// How far each file that uploads is
+  final _uploading = <String, double>{};
   final _shown = Stopwatch();
 
   /// A backup starts, of [total] files (those waiting for Wi-Fi among them). Shown with how many of them wait for
@@ -53,13 +57,12 @@ class BackupNotificationService {
     }
   }
 
-  void progress(String id, String filename, int bytes, int totalBytes) {
+  void progress(String id, int bytes, int totalBytes) {
     if (!_isRunning || _done.contains(id)) {
       return;
     }
-    final isNew = !_uploading.containsKey(id);
-    _uploading[id] = (filename: filename, progress: totalBytes > 0 ? (bytes / totalBytes).clamp(0.0, 1.0) : 0.0);
-    _show(force: isNew && _uploading.length == 1);
+    _uploading[id] = totalBytes > 0 ? (bytes / totalBytes).clamp(0.0, 1.0) : 0.0;
+    _show();
   }
 
   void success(String id) {
@@ -129,15 +132,13 @@ class BackupNotificationService {
     final t = StaticTranslations.instance;
     final uploadable = _uploadable;
     final done = _done.length.clamp(0, uploadable);
-    final current = _uploading.values.isEmpty ? null : _uploading.values.first.filename;
     final body = [
       t.backup_notification_left(count: _left),
-      if (current != null) t.backup_notification_uploading(filename: current),
       if (_waitingForWifi > 0) t.backup_notification_waiting_wifi_count(count: _waitingForWifi),
       if (_failed > 0) t.backup_notification_failed_count(count: _failed),
     ].join(' · ');
     // in thousandths of a file, so that a large file moves the bar while it uploads
-    final partial = _uploading.values.fold(0.0, (sum, item) => sum + item.progress);
+    final partial = _uploading.values.fold(0.0, (sum, progress) => sum + progress);
     final max = uploadable * 1000;
     final progress = ((done + partial) * 1000).round().clamp(0, max);
     final title = uploadable == 0

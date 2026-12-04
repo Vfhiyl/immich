@@ -23,25 +23,27 @@ void main() {
     return (progress: captured[captured.length - 2] as int, max: captured.last as int);
   }
 
-  test('shows how far the backup is, a large file moving the bar while it uploads', () {
+  test('shows how far the backup is, a large file moving the bar while it uploads', () async {
     sut.start(4);
     verifyNever(() => api.showRunning(any(), any(), any(), any()));
     sut.waitingForWifi(0);
     expect(lastRunning(), (progress: 0, max: 4000));
 
-    sut.progress('a', 'a.jpg', 50, 100);
+    await Future<void>.delayed(const Duration(milliseconds: 1100));
+    sut.progress('a', 50, 100);
     expect(lastRunning(), (progress: 500, max: 4000));
   });
 
   test('does not show every update: Android drops those beyond a few a second', () {
     sut.start(3);
     sut.waitingForWifi(0);
-    sut.progress('a', 'a.jpg', 10, 100);
+    sut.progress('a', 10, 100);
     for (var i = 0; i < 100; i++) {
-      sut.progress('a', 'a.jpg', 10 + i, 200);
+      sut.progress('a', 10 + i, 200);
     }
     sut.success('a');
-    verify(() => api.showRunning(any(), any(), any(), any())).called(2);
+    // only the first at once, the rest at most once a second
+    verify(() => api.showRunning(any(), any(), any(), any())).called(1);
   });
 
   test('those waiting for Wi-Fi are not part of the bar', () {
