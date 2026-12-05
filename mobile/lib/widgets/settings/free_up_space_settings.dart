@@ -275,7 +275,12 @@ class _FreeUpSpaceSettingsState extends ConsumerState<FreeUpSpaceSettings> {
                   borderRadius: const BorderRadius.all(Radius.circular(12)),
                   border: Border.all(color: context.primaryColor.withValues(alpha: 0.25)),
                 ),
-                child: Text(context.t.free_up_space_description, style: context.textTheme.bodyMedium),
+                child: Text(
+                  CurrentPlatform.isAndroid
+                      ? context.t.free_up_space_description_android
+                      : context.t.free_up_space_description,
+                  style: context.textTheme.bodyMedium,
+                ),
               ),
             ),
 
@@ -604,7 +609,7 @@ class _FreeUpSpaceSettingsState extends ConsumerState<FreeUpSpaceSettings> {
                 Step(
                   stepStyle: styleForState(step3State, isDestructive: true),
                   title: Text(
-                    context.t.move_to_device_trash,
+                    CurrentPlatform.isAndroid ? context.t.cleanup_delete_from_device : context.t.move_to_device_trash,
                     style: context.textTheme.titleMedium?.copyWith(
                       fontWeight: FontWeight.w600,
                       color: step3State == StepState.disabled
@@ -654,7 +659,15 @@ class _FreeUpSpaceSettingsState extends ConsumerState<FreeUpSpaceSettings> {
                                 child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
                               )
                             : const Icon(Icons.delete_forever),
-                        label: Text(state.isDeleting ? context.t.cleanup_deleting : context.t.move_to_device_trash),
+                        label: Text(
+                          state.isDeleting
+                              ? (CurrentPlatform.isAndroid
+                                    ? context.t.cleanup_deleting_from_device
+                                    : context.t.cleanup_deleting)
+                              : (CurrentPlatform.isAndroid
+                                    ? context.t.cleanup_delete_from_device
+                                    : context.t.move_to_device_trash),
+                        ),
                         style: ElevatedButton.styleFrom(
                           backgroundColor: context.colorScheme.error,
                           foregroundColor: context.colorScheme.onError,
@@ -723,16 +736,21 @@ class _DeleteSuccessDialog extends StatelessWidget {
         mainAxisSize: MainAxisSize.min,
         children: [
           Text(
-            context.t.cleanup_deleted_assets(count: deletedCount),
+            CurrentPlatform.isAndroid
+                ? context.t.cleanup_deleted_from_device(count: deletedCount)
+                : context.t.cleanup_deleted_assets(count: deletedCount),
             style: context.textTheme.labelLarge?.copyWith(fontSize: 16),
             textAlign: TextAlign.center,
           ),
-          const SizedBox(height: 16),
-          Text(
-            context.t.cleanup_trash_hint,
-            style: context.textTheme.labelLarge?.copyWith(fontSize: 16, color: context.primaryColor),
-            textAlign: TextAlign.center,
-          ),
+          // iOS keeps them in Recently Deleted, which Photos shows; Android deleted them
+          if (!CurrentPlatform.isAndroid) ...[
+            const SizedBox(height: 16),
+            Text(
+              context.t.cleanup_trash_hint,
+              style: context.textTheme.labelLarge?.copyWith(fontSize: 16, color: context.primaryColor),
+              textAlign: TextAlign.center,
+            ),
+          ],
         ],
       ),
       actions: [ElevatedButton(onPressed: () => ContextHelper(context).pop(), child: Text(context.t.done))],

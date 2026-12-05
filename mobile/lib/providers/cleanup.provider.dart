@@ -4,6 +4,7 @@ import 'package:freezed_annotation/freezed_annotation.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:immich_mobile/constants/enums.dart';
 import 'package:immich_mobile/domain/models/asset/base_asset.model.dart';
+import 'package:immich_mobile/extensions/platform_extensions.dart';
 import 'package:immich_mobile/infrastructure/repositories/settings.repository.dart';
 import 'package:immich_mobile/providers/infrastructure/settings.provider.dart';
 import 'package:immich_mobile/providers/user.provider.dart';
@@ -146,7 +147,14 @@ class CleanupNotifier extends StateNotifier<CleanupState> {
 
     state = state.copyWith(isDeleting: true);
     try {
-      final deletedCount = await _cleanupService.deleteLocalAssets(state.assetsToDelete.map((a) => a.id).toList());
+      // Android: deleted at once, not moved to the trash of the media store, which the gallery of many phones does not
+      // show (ColorOS, for one): the files would take their space for 30 days, with no way to see or empty them, which
+      // is what freeing up space is for. Each has a copy on the server, the same bytes, to download again. iOS: to
+      // Recently Deleted, which Photos shows
+      final deletedCount = await _cleanupService.deleteLocalAssets(
+        state.assetsToDelete.map((a) => a.id).toList(),
+        permanently: CurrentPlatform.isAndroid,
+      );
 
       state = state.copyWith(assetsToDelete: [], isDeleting: false);
 

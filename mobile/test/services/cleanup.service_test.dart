@@ -23,14 +23,14 @@ void main() {
       final result = await sut.deleteLocalAssets([]);
 
       expect(result, 0);
-      verifyNever(() => assetMediaRepository.deleteAll(any()));
+      verifyNever(() => assetMediaRepository.deleteAll(any(), trash: any(named: 'trash')));
       verifyNever(() => localAssetRepository.deleteAssets(any()));
     });
 
     test('deletes in a single batch when under limit', () async {
       final ids = List.generate(999, (i) => 'asset-$i');
 
-      when(() => assetMediaRepository.deleteAll(any())).thenAnswer((invocation) async {
+      when(() => assetMediaRepository.deleteAll(any(), trash: any(named: 'trash'))).thenAnswer((invocation) async {
         return (invocation.positionalArguments.first as List<String>).toList();
       });
       when(() => localAssetRepository.deleteAssets(any())).thenAnswer((_) async {});
@@ -38,8 +38,20 @@ void main() {
       final result = await sut.deleteLocalAssets(ids);
 
       expect(result, ids.length);
-      verify(() => assetMediaRepository.deleteAll(ids)).called(1);
+      verify(() => assetMediaRepository.deleteAll(ids, trash: true)).called(1);
       verify(() => localAssetRepository.deleteAssets(ids)).called(1);
+    });
+
+    test('deletes at once, not to the trash, when asked to delete permanently (freeing up space)', () async {
+      final ids = ['asset-1', 'asset-2'];
+      when(
+        () => assetMediaRepository.deleteAll(any(), trash: any(named: 'trash')),
+      ).thenAnswer((invocation) async => (invocation.positionalArguments.first as List<String>).toList());
+      when(() => localAssetRepository.deleteAssets(any())).thenAnswer((_) async {});
+
+      expect(await sut.deleteLocalAssets(ids, permanently: true), 2);
+      verify(() => assetMediaRepository.deleteAll(ids, trash: false)).called(1);
+      verifyNever(() => assetMediaRepository.deleteAll(any(), trash: true));
     });
 
     test('deletes in platform-specific batches when over limit', () async {
@@ -47,7 +59,7 @@ void main() {
       final ids = List.generate(batchSize * 2 + 501, (i) => 'asset-$i');
       final capturedBatches = <List<String>>[];
 
-      when(() => assetMediaRepository.deleteAll(any())).thenAnswer((invocation) async {
+      when(() => assetMediaRepository.deleteAll(any(), trash: any(named: 'trash'))).thenAnswer((invocation) async {
         final batch = (invocation.positionalArguments.first as List<String>).toList();
         capturedBatches.add(batch);
         return batch;
