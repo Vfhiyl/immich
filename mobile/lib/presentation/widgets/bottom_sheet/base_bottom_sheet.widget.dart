@@ -1,10 +1,15 @@
 import 'dart:async';
+import 'dart:math';
 
 import 'package:flutter/material.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:immich_mobile/extensions/build_context_extensions.dart';
 import 'package:immich_mobile/extensions/theme_extensions.dart';
 import 'package:immich_mobile/presentation/widgets/timeline/timeline.state.dart';
+
+/// How far the top of the bottom sheet shown is from the bottom of the screen (0 when none is), for what floats above
+/// it
+final bottomSheetHeightProvider = StateProvider<double>((_) => 0);
 
 class BaseBottomSheet extends ConsumerStatefulWidget {
   final List<Widget> actions;
@@ -40,6 +45,10 @@ class BaseBottomSheet extends ConsumerStatefulWidget {
 
 class _BaseDraggableScrollableSheetState extends ConsumerState<BaseBottomSheet> {
   late DraggableScrollableController _controller;
+  double? _reportedHeight;
+
+  /// The system navigation bar, as a share of the height the sheet is in
+  double _inset = 0;
 
   @override
   void initState() {
@@ -57,7 +66,7 @@ class _BaseDraggableScrollableSheetState extends ConsumerState<BaseBottomSheet> 
       if (previous?.isInteracting != true && next.isInteracting) {
         unawaited(
           _controller.animateTo(
-            widget.minChildSize,
+            min(widget.minChildSize + _inset, 1),
             duration: const Duration(milliseconds: 200),
             curve: Curves.easeInOut,
           ),
@@ -65,49 +74,109 @@ class _BaseDraggableScrollableSheetState extends ConsumerState<BaseBottomSheet> 
       }
     });
 
+    // the sizes are of what shows above the system navigation bar, as with a gesture bar: the sheet reaches under it
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final inset = constraints.maxHeight > 0
+            ? MediaQuery.viewPaddingOf(context).bottom / constraints.maxHeight
+            : 0.0;
+        _inset = inset;
+        return _draggable(
+          minChildSize: min(widget.minChildSize + inset, 1),
+          initialChildSize: min(widget.initialChildSize + inset, 1),
+          maxChildSize: min(widget.maxChildSize + inset, 1),
+        );
+      },
+    );
+  }
+
+  Widget _draggable({required double minChildSize, required double initialChildSize, required double maxChildSize}) {
     return DraggableScrollableSheet(
       controller: _controller,
-      initialChildSize: widget.initialChildSize,
-      minChildSize: widget.minChildSize,
-      maxChildSize: widget.maxChildSize,
+      initialChildSize: initialChildSize,
+      minChildSize: minChildSize,
+      maxChildSize: maxChildSize,
       snap: false,
       expand: widget.expand,
       shouldCloseOnMinExtent: widget.shouldCloseOnMinExtent,
       builder: (BuildContext context, ScrollController scrollController) {
-        return Card(
-          color: widget.backgroundColor ?? context.colorScheme.surfaceContainer,
-          elevation: 3.0,
-          shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(18))),
-          margin: EdgeInsets.zero,
-          child: Column(
-            children: [
-              Expanded(
-                child: CustomScrollView(
-                  controller: scrollController,
-                  slivers: [
-                    const SliverToBoxAdapter(child: _DragHandle()),
-                    if (widget.actions.isNotEmpty)
-                      SliverToBoxAdapter(
-                        child: Column(
-                          children: [
-                            SingleChildScrollView(
-                              scrollDirection: Axis.horizontal,
-                              child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: widget.actions),
-                            ),
-                            const Divider(indent: 16, endIndent: 16),
-                            const SizedBox(height: 16),
-                          ],
-                        ),
-                      ),
-                    if (widget.slivers != null) ...widget.slivers!,
-                  ],
-                ),
-              ),
-              if (widget.footer != null) widget.footer!,
-            ],
-          ),
+        return LayoutBuilder(
+          builder: (context, constraints) {
+            _reportHeight(context);
+            return _sheet(context, scrollController);
+          },
         );
       },
+    );
+  }
+
+  /// Tells where the top of the sheet is once it is laid out: measured on the screen, whatever is around the sheet
+  void _reportHeight(BuildContext sheetContext) {
+    // not while building: after this frame
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      final box = sheetContext.mounted ? sheetContext.findRenderObject() : null;
+      if (!mounted || box is! RenderBox || !box.hasSize) {
+        return;
+      }
+      final height = MediaQuery.sizeOf(context).height - box.localToGlobal(Offset.zero).dy;
+      if (_reportedHeight != height) {
+        _reportedHeight = height;
+        ref.read(bottomSheetHeightProvider.notifier).state = height;
+      }
+    });
+  }
+
+  @override
+  void deactivate() {
+    final reported = _reportedHeight;
+    _reportedHeight = null;
+    // not while the tree is torn down: after this frame, unless a sheet shown meanwhile told its own height
+    final height = ref.read(bottomSheetHeightProvider.notifier);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (height.state == reported) {
+        height.state = 0;
+      }
+    });
+    super.deactivate();
+  }
+
+  Widget _sheet(BuildContext context, ScrollController scrollController) {
+    return Card(
+      color: widget.backgroundColor ?? context.colorScheme.surfaceContainer,
+      elevation: 3.0,
+      shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(18))),
+      margin: EdgeInsets.zero,
+      // the card reaches under the system navigation bar (the app draws edge to edge), what is on it stays above
+      child: Padding(
+        padding: EdgeInsets.only(bottom: MediaQuery.viewPaddingOf(context).bottom),
+        child: Column(
+          children: [
+            Expanded(
+              child: CustomScrollView(
+                controller: scrollController,
+                slivers: [
+                  const SliverToBoxAdapter(child: _DragHandle()),
+                  if (widget.actions.isNotEmpty)
+                    SliverToBoxAdapter(
+                      child: Column(
+                        children: [
+                          SingleChildScrollView(
+                            scrollDirection: Axis.horizontal,
+                            child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: widget.actions),
+                          ),
+                          const Divider(indent: 16, endIndent: 16),
+                          const SizedBox(height: 16),
+                        ],
+                      ),
+                    ),
+                  if (widget.slivers != null) ...widget.slivers!,
+                ],
+              ),
+            ),
+            if (widget.footer != null) widget.footer!,
+          ],
+        ),
+      ),
     );
   }
 }

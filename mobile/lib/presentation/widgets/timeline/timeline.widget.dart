@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math';
 
 import 'package:auto_route/auto_route.dart';
 import 'package:collection/collection.dart';
@@ -10,6 +11,7 @@ import 'package:immich_mobile/domain/utils/event_stream.dart';
 import 'package:immich_mobile/extensions/asyncvalue_extensions.dart';
 import 'package:immich_mobile/extensions/build_context_extensions.dart';
 import 'package:immich_mobile/presentation/widgets/action_buttons/download_status_floating_button.widget.dart';
+import 'package:immich_mobile/presentation/widgets/bottom_sheet/base_bottom_sheet.widget.dart';
 import 'package:immich_mobile/presentation/widgets/bottom_sheet/general_bottom_sheet.widget.dart';
 import 'package:immich_mobile/presentation/widgets/timeline/constants.dart';
 import 'package:immich_mobile/presentation/widgets/timeline/multi_select_status_button.widget.dart';
@@ -353,7 +355,11 @@ class _SliverTimelineState extends ConsumerState<_SliverTimeline> with WidgetsBi
             // events when we provide our own
             primary: false,
             resizeToAvoidBottomInset: false,
-            floatingActionButton: const DownloadStatusFloatingButton(),
+            floatingActionButton: _DownloadStatusAboveSheet(
+              isSheetShown: isBottomWidgetVisible,
+              // read here: the scaffold takes the system insets away from its floating action button
+              systemBottomInset: MediaQuery.viewPaddingOf(context).bottom,
+            ),
             body: asyncSegments.widgetWhen(
               onLoading: widget.loadingWidget != null ? () => widget.loadingWidget! : null,
               onData: (segments) {
@@ -451,6 +457,26 @@ class _SliverTimelineState extends ConsumerState<_SliverTimeline> with WidgetsBi
           ),
         ),
       ),
+    );
+  }
+}
+
+/// The download status, above the bottom sheet of the selection when it is shown (the scaffold keeps it above the
+/// system navigation bar only); on its own, as the sheet's height changes with every frame of a drag
+class _DownloadStatusAboveSheet extends ConsumerWidget {
+  const _DownloadStatusAboveSheet({required this.isSheetShown, required this.systemBottomInset});
+
+  final bool isSheetShown;
+
+  /// The system navigation bar, which the scaffold keeps the button above
+  final double systemBottomInset;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final sheetHeight = isSheetShown ? ref.watch(bottomSheetHeightProvider) : 0.0;
+    return Padding(
+      padding: EdgeInsets.only(bottom: max(0, sheetHeight - systemBottomInset)),
+      child: const DownloadStatusFloatingButton(),
     );
   }
 }
