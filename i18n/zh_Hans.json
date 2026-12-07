@@ -934,6 +934,7 @@
   "download_paused": "下载已暂停",
   "download_settings": "下载",
   "download_settings_description": "管理与文件下载相关的设置",
+  "download_skipped_on_device": "{count} 项已在本设备上，未重复下载",
   "download_waiting_to_retry": "等待重试",
   "downloading": "下载中",
   "downloading_archive_filename_size": "正在下载压缩包 {filename}（约 {size}）",

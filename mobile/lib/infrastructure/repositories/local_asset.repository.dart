@@ -74,6 +74,14 @@ class LocalAssetRepository extends DatabaseAccessor<Drift> with $LocalAssetRepos
     });
   }
 
+  /// Records the [checksum] of the local asset [id], if it is known yet (local sync has added it); returns whether
+  Future<bool> setChecksumIfPresent(String id, String checksum) async {
+    final updated = await (_db.update(
+      _db.localAssetEntity,
+    )..where((e) => e.id.equals(id))).write(LocalAssetEntityCompanion(checksum: Value(checksum)));
+    return updated > 0;
+  }
+
   Future<void> deleteAssets(List<String> ids) {
     if (ids.isEmpty) {
       return Future.value();

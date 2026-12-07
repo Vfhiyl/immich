@@ -7,13 +7,26 @@ import 'package:background_downloader/background_downloader.dart';
 import 'package:collection/collection.dart';
 import 'package:flutter/services.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
+import 'package:immich_mobile/domain/utils/background_sync.dart';
+import 'package:immich_mobile/infrastructure/repositories/local_asset.repository.dart';
 import 'package:immich_mobile/models/download/livephotos_medatada.model.dart';
+import 'package:immich_mobile/platform/native_sync_api.g.dart';
+import 'package:immich_mobile/providers/background_sync.provider.dart';
+import 'package:immich_mobile/providers/infrastructure/db.provider.dart';
+import 'package:immich_mobile/providers/infrastructure/platform.provider.dart';
 import 'package:immich_mobile/repositories/download.repository.dart';
 import 'package:immich_mobile/repositories/file_media.repository.dart';
 import 'package:logging/logging.dart';
 
 final downloadServiceProvider = Provider(
-  (ref) => DownloadService(ref.watch(fileMediaRepositoryProvider), ref.watch(downloadRepositoryProvider)),
+  (ref) => DownloadService(
+    ref.watch(fileMediaRepositoryProvider),
+    ref.watch(downloadRepositoryProvider),
+    // read when a download is linked, not as the service is made (what shows the downloads needs none of them)
+    nativeSyncApi: () => ref.read(nativeSyncApiProvider),
+    localAssets: () => ref.read(driftProvider).localAssetRepository,
+    backgroundSync: () => ref.read(backgroundSyncProvider),
+  ),
 );
 
 class DownloadService {
@@ -28,7 +41,17 @@ class DownloadService {
   /// Active Live Photo IDs undergoing saving
   final Set<String> _savingLivePhotoIds = {};
 
-  DownloadService(this._fileMediaRepository, this._downloadRepository) {
+  final NativeSyncApi Function()? _nativeSyncApi;
+  final LocalAssetRepository Function()? _localAssets;
+  final BackgroundSyncManager Function()? _backgroundSync;
+
+  DownloadService(
+    this._fileMediaRepository,
+    this._downloadRepository, {
+    this._nativeSyncApi,
+    this._localAssets,
+    this._backgroundSync,
+  }) {
     _downloadRepository.onImageDownloadStatus = _onImageDownloadCallback;
     _downloadRepository.onVideoDownloadStatus = _onVideoDownloadCallback;
     _downloadRepository.onLivePhotoDownloadStatus = _onLivePhotoDownloadCallback;
@@ -86,6 +109,9 @@ class DownloadService {
         title: title,
         relativePath: relativePath,
       );
+      if (resultAsset != null) {
+        unawaited(_linkToServer(resultAsset.id));
+      }
       return resultAsset != null;
     } catch (error, stack) {
       _log.severe("Error saving image", error, stack);
@@ -104,6 +130,9 @@ class DownloadService {
     final file = File(filePath);
     try {
       final resultAsset = await _fileMediaRepository.saveVideo(file, title: title, relativePath: relativePath);
+      if (resultAsset != null) {
+        unawaited(_linkToServer(resultAsset.id));
+      }
       return resultAsset != null;
     } catch (error, stack) {
       _log.severe("Error saving video", error, stack);
@@ -165,6 +194,36 @@ class DownloadService {
 
       await _downloadRepository.deleteRecordsWithIds([imageRecord.task.taskId, videoRecord.task.taskId]);
       _savingLivePhotoIds.remove(livePhotosId);
+    }
+  }
+
+  /// Records the checksum of a file just downloaded and saved as the device asset [localId], so that the app knows it
+  /// is on the device as well as on the server (and does not download it again). The app hashes only the albums
+  /// chosen for backup, and the downloads are saved where none may be (DCIM/Immich on Android): hashed here instead,
+  /// and recorded once local sync has added the asset (a sync running when it was saved may not have it yet)
+  Future<void> _linkToServer(String localId) async {
+    if (_nativeSyncApi == null || _localAssets == null || _backgroundSync == null) {
+      return;
+    }
+    try {
+      final nativeSyncApi = _nativeSyncApi();
+      final localAssets = _localAssets();
+      final backgroundSync = _backgroundSync();
+      final results = await nativeSyncApi.hashAssets([localId], allowNetworkAccess: false);
+      final checksum = results.firstOrNull?.hash;
+      if (checksum == null) {
+        _log.warning("Could not hash the downloaded asset $localId: ${results.firstOrNull?.error}");
+        return;
+      }
+      for (var attempt = 0; attempt < 2; attempt++) {
+        await backgroundSync.syncLocal();
+        if (await localAssets.setChecksumIfPresent(localId, checksum)) {
+          return;
+        }
+      }
+      _log.warning("The downloaded asset $localId was not found after syncing the device");
+    } catch (error, stack) {
+      _log.warning("Could not record the checksum of the downloaded asset $localId", error, stack);
     }
   }
 

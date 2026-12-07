@@ -1198,6 +1198,7 @@
   "download_paused": "Download paused",
   "download_settings": "Download",
   "download_settings_description": "Manage settings related to asset download",
+  "download_skipped_on_device": "{count, plural, one {# item is} other {# items are}} already on this device, not downloaded",
   "download_waiting_to_retry": "Waiting to retry",
   "downloading": "Downloading",
   "downloading_archive_filename_size": "Downloading archive {filename} (approximately {size})",

@@ -6,7 +6,7 @@ import 'package:immich_mobile/constants/enums.dart';
 import 'package:immich_mobile/domain/models/asset/base_asset.model.dart';
 import 'package:immich_mobile/generated/translations.g.dart';
 import 'package:immich_mobile/presentation/actions/action.dart';
-import 'package:immich_mobile/providers/background_sync.provider.dart';
+import 'package:immich_mobile/providers/infrastructure/toast.provider.dart';
 import 'package:immich_mobile/repositories/download.repository.dart';
 import 'package:immich_mobile/utils/error_handler.dart';
 
@@ -26,22 +26,26 @@ class DownloadAction extends AssetActionBuilder {
       return null;
     }
 
-    return .new(icon: Icons.download, label: context.t.download, onAction: () => _download(ref, assets));
+    return .new(icon: Icons.download, label: context.t.download, onAction: () => _download(context, ref, assets));
   }
 
-  Future<void> _download(WidgetRef ref, List<RemoteAsset> assets) async {
-    final backgroundSync = ref.read(backgroundSyncProvider);
+  Future<void> _download(BuildContext context, WidgetRef ref, List<RemoteAsset> assets) async {
     final downloads = ref.read(downloadRepositoryProvider);
+    final toastService = ref.read(toastServiceProvider);
+    // those on the device already are not downloaded again; told, rather than nothing happening
+    final toDownload = assets.where((asset) => asset.isRemoteOnly).toList(growable: false);
+    final skipped = assets.length - toDownload.length;
+    final skippedMessage = context.t.download_skipped_on_device(count: skipped);
 
     try {
-      await downloads.downloadAllAssets(assets);
-
-      unawaited(
-        Future.delayed(const .new(seconds: 1), () async {
-          await backgroundSync.syncLocal();
-          await backgroundSync.hashAssets();
-        }),
-      );
+      if (skipped > 0) {
+        await toastService.success(skippedMessage);
+      }
+      if (toDownload.isEmpty) {
+        return;
+      }
+      // the device's photos are synced, and each download linked to its asset, as it is saved (DownloadService)
+      await downloads.downloadAllAssets(toDownload);
     } catch (error, stack) {
       handleError(error, stack: stack, description: "Failed to download the assets");
     }

@@ -8,7 +8,6 @@ import 'package:immich_mobile/generated/translations.g.dart';
 import 'package:immich_mobile/presentation/actions/action.widget.dart';
 import 'package:immich_mobile/presentation/actions/download.action.dart';
 import 'package:immich_mobile/presentation/actions/tag.action.dart';
-import 'package:immich_mobile/providers/background_sync.provider.dart';
 import 'package:immich_mobile/providers/infrastructure/toast.provider.dart';
 import 'package:immich_mobile/repositories/download.repository.dart';
 import 'package:immich_ui/immich_ui.dart';
@@ -40,7 +39,7 @@ void main() {
       overrides: [
         ...context.selected(selection),
         downloadRepositoryProvider.overrideWithValue(context.repository.download.repo),
-        backgroundSyncProvider.overrideWithValue(context.service.backgroundSync),
+        toastServiceProvider.overrideWithValue(context.service.toast),
       ],
     );
 
@@ -66,6 +65,33 @@ void main() {
       await settleDownload(tester);
 
       verify(() => context.repository.download.repo.downloadAllAssets([remote])).called(1);
+    });
+
+    testWidgets('downloads only what is not on the device, and tells how many were left out', (tester) async {
+      final remoteOnly = owned();
+      final onDevice = RemoteAssetFactory.create(ownerId: context.currentUser.id, localId: 'local-1');
+
+      await pumpDownload(tester, {remoteOnly, onDevice});
+      await settleDownload(tester);
+
+      verify(() => context.repository.download.repo.downloadAllAssets([remoteOnly])).called(1);
+      final message = verify(() => context.service.toast.success(captureAny())).captured.single as String;
+      expect(message, '1 item is already on this device, not downloaded');
+    });
+
+    testWidgets('tells that what is selected is on the device already, rather than nothing happening', (tester) async {
+      await pumpDownload(tester, {RemoteAssetFactory.create(ownerId: context.currentUser.id, localId: 'local-1')});
+      await settleDownload(tester);
+
+      verifyNever(() => context.repository.download.repo.downloadAllAssets(any()));
+      verify(() => context.service.toast.success(any())).called(1);
+    });
+
+    testWidgets('says nothing when everything selected is downloaded', (tester) async {
+      await pumpDownload(tester, {owned()});
+      await settleDownload(tester);
+
+      verifyNever(() => context.service.toast.success(any()));
     });
 
     testWidgets('is hidden when nothing remote is selected', (tester) async {
