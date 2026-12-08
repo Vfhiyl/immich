@@ -71,7 +71,8 @@ class LocalAsset extends BaseAsset {
  }''';
   }
 
-  // Not checking for remoteId here
+  // Not checking for remoteId here, nor hashing it: equal assets must hash alike (a set of assets finds one again
+  // when an upload gave it a remote id)
   @override
   bool operator ==(Object other) {
     if (other is! LocalAsset) {
@@ -94,7 +95,6 @@ class LocalAsset extends BaseAsset {
   int get hashCode =>
       super.hashCode ^
       id.hashCode ^
-      remoteId.hashCode ^
       orientation.hashCode ^
       playbackStyle.hashCode ^
       adjustmentTime.hashCode ^

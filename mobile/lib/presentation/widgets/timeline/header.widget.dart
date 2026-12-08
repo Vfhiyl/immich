@@ -126,9 +126,7 @@ class _BulkSelectIconButton extends ConsumerWidget {
 
     final isReadonlyModeEnabled = ref.watch(readonlyModeProvider);
     final isAllSelected = ref.watch(
-      multiSelectProvider.select(
-        (state) => bucketAssets.isNotEmpty && bucketAssets.every(state.selectedAssets.contains),
-      ),
+      multiSelectProvider.select((state) => bucketAssets.isNotEmpty && bucketAssets.every(state.isSelected)),
     );
 
     return isReadonlyModeEnabled

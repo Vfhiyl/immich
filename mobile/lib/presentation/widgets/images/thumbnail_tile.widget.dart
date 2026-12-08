@@ -57,9 +57,18 @@ class _ThumbnailTileState extends ConsumerState<ThumbnailTile> {
         ? context.primaryColor.darken(amount: 0.4)
         : context.primaryColor.lighten(amount: 0.75);
 
-    final isSelected = ref.watch(
-      multiSelectProvider.select((multiselect) => multiselect.selectedAssets.contains(asset)),
-    );
+    final selected = asset == null
+        ? null
+        : ref.watch(multiSelectProvider.select((multiselect) => multiselect.selectedMatch(asset)));
+    final isSelected = selected != null;
+    if (asset != null && selected != null && !identical(selected, asset)) {
+      // selected before it was loaded again: the selection keeps it as it is now (not while building)
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) {
+          ref.read(multiSelectProvider.notifier).refreshAsset(asset);
+        }
+      });
+    }
 
     final bool storageIndicator =
         ref.watch(appConfigProvider.select((s) => s.timeline.storageIndicator)) && widget.showStorageIndicator;

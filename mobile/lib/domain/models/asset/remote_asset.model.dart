@@ -101,7 +101,8 @@ class RemoteAsset extends BaseAsset {
  }''';
   }
 
-  // Not checking for localId here
+  // Not checking for localId here, nor hashing it: equal assets must hash alike (a set of assets finds one again
+  // when a download or the device's sync gave it a local id)
   @override
   bool operator ==(Object other) {
     if (other is! RemoteAsset) {
@@ -126,7 +127,6 @@ class RemoteAsset extends BaseAsset {
       super.hashCode ^
       id.hashCode ^
       ownerId.hashCode ^
-      localId.hashCode ^
       thumbHash.hashCode ^
       visibility.hashCode ^
       stackId.hashCode ^
