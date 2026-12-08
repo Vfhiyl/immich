@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:auto_route/auto_route.dart';
@@ -37,6 +38,7 @@ class _NoHaptics extends HapticNotifier {
 void main() {
   late List<BaseAsset> assets;
   late ProviderContainer container;
+  late RootStackRouter router;
 
   Future<void> pumpTimeline(WidgetTester tester) async {
     assets = List<BaseAsset>.generate(40, (i) => LocalAssetStub.image1.copyWith(id: 'a$i'));
@@ -57,7 +59,7 @@ void main() {
     );
     addTearDown(container.dispose);
 
-    final router = RootStackRouter.build(
+    router = RootStackRouter.build(
       routes: [
         AutoRoute(
           initial: true,
@@ -70,6 +72,10 @@ void main() {
               appBar: SliverToBoxAdapter(child: SizedBox.shrink()),
             ),
           ),
+        ),
+        AutoRoute(
+          path: '/over',
+          page: PageInfo('Over', builder: (_) => const Scaffold(body: Text('a page over the timeline'))),
         ),
       ],
     );
@@ -142,5 +148,30 @@ void main() {
     await settle(tester);
 
     expect(selectedIds(), {'a0', 'a1'});
+  });
+
+  testWidgets('the back button leaves a page opened over the timeline while selecting, keeping the selection', (
+    tester,
+  ) async {
+    await pumpTimeline(tester);
+    await tester.longPress(tile(0));
+    await settle(tester);
+
+    unawaited(router.pushPath('/over'));
+    await tester.pumpAndSettle();
+    expect(find.text('a page over the timeline'), findsOneWidget);
+
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    tester.takeException();
+
+    expect(find.text('a page over the timeline'), findsNothing);
+    expect(selectedIds(), {'a0'});
+
+    // and on the timeline itself, it ends selecting
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    tester.takeException();
+    expect(selectedIds(), isEmpty);
   });
 }

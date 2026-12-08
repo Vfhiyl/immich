@@ -341,8 +341,9 @@ class _SliverTimelineState extends ConsumerState<_SliverTimeline> with WidgetsBi
         }
       },
       child: BackButtonListener(
+        // (told of the back button also under a page opened over it, as the downloads: only the page on top handles it)
         onBackButtonPressed: () async {
-          if (!isMultiSelectEnabled) {
+          if (!isMultiSelectEnabled || !_isOnTop(context)) {
             return false;
           }
           ref.read(multiSelectProvider.notifier).reset();
@@ -479,4 +480,19 @@ class _DownloadStatusAboveSheet extends ConsumerWidget {
       child: const DownloadStatusFloatingButton(),
     );
   }
+}
+
+/// Whether the page of [context] is the one shown on top, in its navigator and in each one it is nested in
+bool _isOnTop(BuildContext context) {
+  for (var route = ModalRoute.of(context); route != null; route = _enclosingRoute(route)) {
+    if (!route.isCurrent) {
+      return false;
+    }
+  }
+  return true;
+}
+
+ModalRoute<Object?>? _enclosingRoute(ModalRoute<Object?> route) {
+  final navigatorContext = route.navigator?.context;
+  return navigatorContext == null || !navigatorContext.mounted ? null : ModalRoute.of(navigatorContext);
 }
