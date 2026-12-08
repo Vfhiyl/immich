@@ -81,7 +81,8 @@ class _TimelineDragSelectionState extends ConsumerState<TimelineDragSelection> {
     if (timelineService.hasRange(startIndex, count)) {
       final selectedAssets = timelineService.getAssets(startIndex, count);
 
-      // Clear previous drag selection and add new range
+      // Clear what this drag selected and select the new range: the assets selected before the drag stay selected,
+      // also once the range no longer covers them
       final multiSelectNotifier = ref.read(multiSelectProvider.notifier);
       for (final asset in _draggedAssets) {
         multiSelectNotifier.deselectAsset(asset);
@@ -89,8 +90,10 @@ class _TimelineDragSelectionState extends ConsumerState<TimelineDragSelection> {
       _draggedAssets.clear();
 
       for (final asset in selectedAssets) {
-        multiSelectNotifier.selectAsset(asset);
-        _draggedAssets.add(asset);
+        if (!ref.read(multiSelectProvider).isSelected(asset)) {
+          multiSelectNotifier.selectAsset(asset);
+          _draggedAssets.add(asset);
+        }
       }
     }
   }

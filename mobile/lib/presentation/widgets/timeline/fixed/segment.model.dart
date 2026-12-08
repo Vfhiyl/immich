@@ -266,14 +266,15 @@ class _AssetTileWidget extends ConsumerWidget {
     }
   }
 
+  /// A long press selects the asset, whether selecting already or not (it never deselects: a tap does); holding on and
+  /// dragging selects the assets dragged over (TimelineDragSelection)
   void _handleOnLongPress(WidgetRef ref, BaseAsset asset) {
-    final multiSelectState = ref.read(multiSelectProvider);
-    if (multiSelectState.isEnabled || multiSelectState.forceEnable) {
+    if (ref.read(multiSelectProvider).isSelected(asset)) {
       return;
     }
 
     ref.read(hapticFeedbackProvider.notifier).heavyImpact();
-    ref.read(multiSelectProvider.notifier).toggleAssetSelection(asset);
+    ref.read(multiSelectProvider.notifier).selectAsset(asset);
   }
 
   bool _getLockSelectionStatus(WidgetRef ref) {
@@ -283,11 +284,7 @@ class _AssetTileWidget extends ConsumerWidget {
       return false;
     }
 
-    // Iterate with `==` instead of `Set.contains` because `RemoteAsset.hashCode`
-    // includes `localId` while `==` does not — so the same server asset can
-    // hash to a different bucket when its `localId` differs (e.g., album-fetched
-    // copy has localId=null, merged-timeline copy has it populated).
-    return lockSelectionAssets.any((a) => a == asset);
+    return lockSelectionAssets.contains(asset);
   }
 
   @override
