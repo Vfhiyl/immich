@@ -5,6 +5,7 @@ import 'package:immich_mobile/domain/models/store.model.dart';
 import 'package:immich_mobile/domain/services/log.service.dart';
 import 'package:immich_mobile/domain/services/store.service.dart';
 import 'package:immich_mobile/entities/store.entity.dart';
+import 'package:immich_mobile/extensions/platform_extensions.dart';
 import 'package:immich_mobile/generated/translations.g.dart';
 import 'package:immich_mobile/infrastructure/repositories/log.repository.dart';
 import 'package:immich_mobile/infrastructure/repositories/network.repository.dart';
@@ -16,19 +17,34 @@ import 'package:photo_manager/photo_manager.dart';
 void configureFileDownloaderNotifications() {
   final t = StaticTranslations.instance;
 
-  FileDownloader().configureNotificationForGroup(
-    kDownloadGroupImage,
-    running: TaskNotification(t.downloading_media, '${t.file_name_text}: {filename}'),
-    complete: TaskNotification(t.download_finished, '${t.file_name_text}: {filename}'),
-    progressBar: true,
+  // The downloads (photos and videos alike) in one notification, as the backup: how many of how many, a bar of them;
+  // then that they finished, or how many failed. Not one for each file: Android shows an app a few dozen notifications
+  // at most (25 on Android 10), and drops the others. The text is filled in by the downloader ({numFinished} of the
+  // {numTotal} downloads queued, {numFailed}); on iOS a notification whose text changes is posted anew each time, so
+  // there it does not tell how far
+  final downloads = (
+    running: TaskNotification(
+      CurrentPlatform.isAndroid
+          ? t.download_notification_running(finished: '{numFinished}', queued: '{numTotal}')
+          : t.downloading_media,
+      '',
+    ),
+    complete: TaskNotification(t.download_finished, ''),
+    error: TaskNotification(
+      t.download_notification_failed,
+      t.download_notification_failed_count(failed: '{numFailed}'),
+    ),
   );
-
-  FileDownloader().configureNotificationForGroup(
-    kDownloadGroupVideo,
-    running: TaskNotification(t.downloading_media, '${t.file_name_text}: {filename}'),
-    complete: TaskNotification(t.download_finished, '${t.file_name_text}: {filename}'),
-    progressBar: true,
-  );
+  for (final group in [kDownloadGroupImage, kDownloadGroupVideo]) {
+    FileDownloader().configureNotificationForGroup(
+      group,
+      running: downloads.running,
+      complete: downloads.complete,
+      error: downloads.error,
+      progressBar: true,
+      groupNotificationId: kDownloadNotificationGroup,
+    );
+  }
 
   FileDownloader().configureNotificationForGroup(
     kManualUploadGroup,
