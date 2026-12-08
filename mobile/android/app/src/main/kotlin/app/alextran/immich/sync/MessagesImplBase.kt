@@ -32,6 +32,7 @@ import java.io.File
 import java.io.IOException
 import java.io.InputStream
 import java.security.MessageDigest
+import java.util.Collections
 import kotlin.coroutines.cancellation.CancellationException
 
 sealed class AssetResult {
@@ -45,7 +46,11 @@ private const val TAG = "NativeSyncApiImplBase"
 open class NativeSyncApiImplBase(context: Context) : ImmichPlugin(), ActivityAware {
   private val ctx: Context = context.applicationContext
 
-  private var hashTask: Job? = null
+  /**
+   * The hashing running: of the backup's albums, and of a download just saved. A call does not cancel another's (each
+   * caller waits for its own result); [cancelHashing] cancels all
+   */
+  private val hashTasks: MutableSet<Job> = Collections.synchronizedSet(mutableSetOf())
   private var syncJob: Job? = null
   private val mediaTrashDelegate = MediaTrashDelegate(ctx)
 
@@ -300,8 +305,17 @@ open class NativeSyncApiImplBase(context: Context) : ImmichPlugin(), ActivityAwa
   }
 
   fun getAlbums(callback: (Result<List<PlatformAlbum>>) -> Unit) {
-    runSync(callback) { getAlbums() }
+    runSync(callback) {
+      startSyncRead()
+      getAlbums()
+    }
   }
+
+  /**
+   * A sync starts to read the device's media (its albums, or the changes since the last sync): the point it reads from
+   * is the one [NativeSyncApi.checkpointSync] records, not the later one it ends at
+   */
+  protected open fun startSyncRead() {}
 
   private suspend fun getAlbums(): List<PlatformAlbum> {
     val albums = mutableListOf<PlatformAlbum>()
@@ -415,8 +429,7 @@ open class NativeSyncApiImplBase(context: Context) : ImmichPlugin(), ActivityAwa
       return
     }
 
-    hashTask?.cancel()
-    hashTask = CoroutineScope(Dispatchers.IO).launch {
+    val task = CoroutineScope(Dispatchers.IO).launch {
       try {
         val results = assetIds.map { assetId ->
           async {
@@ -442,6 +455,9 @@ open class NativeSyncApiImplBase(context: Context) : ImmichPlugin(), ActivityAwa
         completeWhenActive(callback, Result.failure(e))
       }
     }
+    hashTasks.add(task)
+    // (removed at once if it already ended)
+    task.invokeOnCompletion { hashTasks.remove(task) }
   }
 
   private suspend fun hashAsset(assetId: String): HashResult {
@@ -499,8 +515,7 @@ open class NativeSyncApiImplBase(context: Context) : ImmichPlugin(), ActivityAwa
     } ?: MediaStore.Files.FileColumns.MEDIA_TYPE_IMAGE
 
   fun cancelHashing() {
-    hashTask?.cancel()
-    hashTask = null
+    synchronized(hashTasks) { hashTasks.toList() }.forEach { it.cancel() }
   }
 
   fun cancelSync() {

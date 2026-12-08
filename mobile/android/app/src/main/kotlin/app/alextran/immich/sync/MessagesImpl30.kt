@@ -44,19 +44,44 @@ class NativeSyncApiImpl30(context: Context) : NativeSyncApiImplBase(context), Na
   private fun shouldFullSync(): Boolean =
     MediaStore.getVersion(ctx) != prefs.getString(SHARED_PREF_MEDIA_STORE_VERSION_KEY, null)
 
-  override fun checkpointSync() {
-    val genMap = MediaStore.getExternalVolumeNames(ctx)
+  /**
+   * The version and generations of the media as the sync now running started to read them. Recorded by
+   * [checkpointSync] in place of those as it ends: media saved while it reads (a download, a photo taken) may not be
+   * in what it read, and are read by the next sync only if their generation is after the one recorded. The earliest
+   * read since the last checkpoint: an earlier point than needed only reads some media again
+   */
+  private var syncStart: Pair<String, Map<String, Long>>? = null
+
+  private fun currentPoint(): Pair<String, Map<String, Long>> =
+    MediaStore.getVersion(ctx) to MediaStore.getExternalVolumeNames(ctx)
       .associateWith { MediaStore.getGeneration(ctx, it) }
 
+  @Synchronized
+  override fun startSyncRead() {
+    if (syncStart == null) {
+      syncStart = currentPoint()
+    }
+  }
+
+  override fun checkpointSync() {
+    val (version, genMap) = synchronized(this) {
+      val point = syncStart ?: currentPoint()
+      syncStart = null
+      point
+    }
+
     prefs.edit().apply {
-      putString(SHARED_PREF_MEDIA_STORE_VERSION_KEY, MediaStore.getVersion(ctx))
+      putString(SHARED_PREF_MEDIA_STORE_VERSION_KEY, version)
       putString(SHARED_PREF_MEDIA_STORE_GEN_KEY, Json.encodeToString(genMap))
       apply()
     }
   }
 
   override fun getMediaChanges(callback: (Result<SyncDelta>) -> Unit) {
-    runSync(callback) { getMediaChanges() }
+    runSync(callback) {
+      startSyncRead()
+      getMediaChanges()
+    }
   }
 
   private suspend fun getMediaChanges(): SyncDelta {

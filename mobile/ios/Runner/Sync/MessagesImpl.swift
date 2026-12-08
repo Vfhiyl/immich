@@ -35,11 +35,20 @@ class NativeSyncApiImpl: ImmichPlugin, NativeSyncApi, FlutterPlugin {
   private let albumTypes: [PHAssetCollectionType] = [.album, .smartAlbum]
   private let recoveredAlbumSubType = 1000000219
   
-  private var hashTask: Task<Void?, Error>?
+  /// The hashing running: of the backup's albums, and of a download just saved. A call does not cancel another's (each
+  /// caller waits for its own result); `cancelHashing` cancels all
+  private var hashTasks: [UUID: Task<Void?, Error>] = [:]
+  private let hashTasksLock = NSLock()
   private static let hashCancelledCode = "HASH_CANCELLED"
   private static let hashCancelled = Result<[HashResult], Error>.failure(PigeonError(code: hashCancelledCode, message: "Hashing cancelled", details: nil))
   
   private var syncTask: Task<Void?, Error>?
+  /// The change token of the library as the sync now running started to read it. Saved by `checkpointSync` in place of
+  /// the token as it ends: media saved while it reads (a download, a photo taken) may not be in what it read, and are
+  /// read by the next sync only if they changed after the token saved. The earliest read since the last checkpoint: an
+  /// earlier token than needed only reads some changes again
+  private var syncStartToken: NSObject?
+  private let syncStartLock = NSLock()
   private static let syncCancelledCode = "SYNC_CANCELLED"
   private static let syncCancelled = PigeonError(code: syncCancelledCode, message: "Sync cancelled", details: nil)
   
@@ -67,11 +76,24 @@ class NativeSyncApiImpl: ImmichPlugin, NativeSyncApi, FlutterPlugin {
     defaults.removeObject(forKey: changeTokenKey)
   }
   
+  @available(iOS 16, *)
+  private func startSyncRead() {
+    syncStartLock.lock()
+    defer { syncStartLock.unlock() }
+    if syncStartToken == nil {
+      syncStartToken = PHPhotoLibrary.shared().currentChangeToken
+    }
+  }
+
   func checkpointSync() {
     guard #available(iOS 16, *) else {
       return
     }
-    saveChangeToken(token: PHPhotoLibrary.shared().currentChangeToken)
+    syncStartLock.lock()
+    let started = syncStartToken as? PHPersistentChangeToken
+    syncStartToken = nil
+    syncStartLock.unlock()
+    saveChangeToken(token: started ?? PHPhotoLibrary.shared().currentChangeToken)
   }
   
   func shouldFullSync(completion: @escaping (Result<Bool, Error>) -> Void) {
@@ -99,6 +121,9 @@ class NativeSyncApiImpl: ImmichPlugin, NativeSyncApi, FlutterPlugin {
   }
   
   private func getAlbums() throws -> [PlatformAlbum] {
+    if #available(iOS 16, *) {
+      startSyncRead()
+    }
     var albums: [PlatformAlbum] = []
     
     for type in albumTypes {
@@ -157,6 +182,7 @@ class NativeSyncApiImpl: ImmichPlugin, NativeSyncApi, FlutterPlugin {
       throw PigeonError(code: "NO_TOKEN", message: "No stored change token", details: nil)
     }
     
+    startSyncRead()
     let currentToken = PHPhotoLibrary.shared().currentChangeToken
     if storedToken == currentToken {
       return SyncDelta(hasChanges: false, updates: [], deletes: [], assetAlbums: [:])
@@ -301,11 +327,18 @@ class NativeSyncApiImpl: ImmichPlugin, NativeSyncApi, FlutterPlugin {
   }
   
   func hashAssets(assetIds: [String], allowNetworkAccess: Bool, completion: @escaping (Result<[HashResult], Error>) -> Void) {
-    if let prevTask = hashTask {
-      prevTask.cancel()
-      hashTask = nil
-    }
-    hashTask = Task { [weak self] in
+    let id = UUID()
+    // (registered before it can end: it removes itself as it ends)
+    hashTasksLock.lock()
+    defer { hashTasksLock.unlock() }
+    hashTasks[id] = Task { [weak self] in
+      defer {
+        if let self {
+          self.hashTasksLock.lock()
+          self.hashTasks[id] = nil
+          self.hashTasksLock.unlock()
+        }
+      }
       var missingAssetIds = Set(assetIds)
       var assets = [PHAsset]()
       assets.reserveCapacity(assetIds.count)
@@ -352,8 +385,10 @@ class NativeSyncApiImpl: ImmichPlugin, NativeSyncApi, FlutterPlugin {
   }
   
   func cancelHashing() {
-    hashTask?.cancel()
-    hashTask = nil
+    hashTasksLock.lock()
+    let tasks = Array(hashTasks.values)
+    hashTasksLock.unlock()
+    tasks.forEach { $0.cancel() }
   }
   
   func cancelSync() {
