@@ -298,6 +298,8 @@ void main() {
         await tester.pump(const Duration(milliseconds: 300));
 
         expect(find.text(StaticTranslations.instance.move_to_device_trash), findsOneWidget);
+        // not "backed up": it is not
+        expect(find.text(StaticTranslations.instance.move_to_device_trash_non_backed_up), findsOneWidget);
         await tester.tap(find.byType(TextButton).at(1)); // confirm
         await tester.pumpAndSettle();
 

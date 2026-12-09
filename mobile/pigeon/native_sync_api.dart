@@ -55,6 +55,19 @@ class PlatformAsset {
   });
 }
 
+/// A photo or video in the device's trash (Android 11 and later)
+class DeviceTrashItem {
+  final PlatformAsset asset;
+
+  /// Seconds since epoch: when the system deletes it for good
+  final int expiresAt;
+
+  /// Bytes it takes on the device
+  final int size;
+
+  const DeviceTrashItem({required this.asset, required this.expiresAt, required this.size});
+}
+
 class PlatformAlbum {
   final String id;
   final String name;
@@ -159,6 +172,15 @@ abstract class NativeSyncApi {
   /// (or in its trash, when [toTrash]) once the system is done, as it tells no progress
   @async
   List<String> removeFromDevice(List<String> assetIds, bool toTrash);
+
+  /// Android 11 and later: the photos and videos in the device's trash, whichever app trashed them (none elsewhere)
+  @TaskQueue(type: TaskQueueType.serialBackgroundThread)
+  List<DeviceTrashItem> getDeviceTrash();
+
+  /// Android 11 and later: restores the assets [assetIds] from the device's trash at once, with one confirmation of
+  /// the system (none when the app may manage media). Returns those restored once the system is done
+  @async
+  List<String> restoreFromDeviceTrash(List<String> assetIds);
 
   @TaskQueue(type: TaskQueueType.serialBackgroundThread)
   List<CloudIdResult> getCloudIdForAssetIds(List<String> assetIds);

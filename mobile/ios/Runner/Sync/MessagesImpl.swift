@@ -483,6 +483,15 @@ class NativeSyncApiImpl: ImmichPlugin, NativeSyncApi, FlutterPlugin {
   func removeFromDevice(assetIds: [String], toTrash: Bool, completion: @escaping (Result<[String], Error>) -> Void) {
     completion(.failure(PigeonError(code: "UNSUPPORTED", message: "Android only", details: nil)))
   }
+
+  // Photos does not let apps read its Recently Deleted album
+  func getDeviceTrash() throws -> [DeviceTrashItem] {
+    return []
+  }
+
+  func restoreFromDeviceTrash(assetIds: [String], completion: @escaping (Result<[String], Error>) -> Void) {
+    completion(.failure(PigeonError(code: "UNSUPPORTED", message: "Android only", details: nil)))
+  }
   
   private func getAssetsFromAlbum(in album: PHAssetCollection, options: PHFetchOptions) -> PHFetchResult<PHAsset> {
     // Ensure to actually getting all assets for the Recents album

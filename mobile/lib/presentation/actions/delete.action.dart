@@ -247,7 +247,10 @@ Future<bool> _allowsDeletion(BuildContext context, DeviceRemovalPlan plan, {requ
         )
       : ConfirmDialog(
           title: context.t.move_to_device_trash,
-          content: context.t.free_up_space_description,
+          // (moving them to the trash frees no space before they expire; restored from the trash tab of the device)
+          content: isLocalOnly
+              ? context.t.move_to_device_trash_non_backed_up
+              : context.t.move_to_device_trash_description,
           ok: context.t.ok,
         );
 

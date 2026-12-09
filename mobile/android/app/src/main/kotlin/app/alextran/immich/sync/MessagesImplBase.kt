@@ -551,6 +551,17 @@ open class NativeSyncApiImplBase(context: Context) : ImmichPlugin(), ActivityAwa
     mediaTrashDelegate.removeAssets(assetIds, toTrash) { completeWhenActive(callback, it) }
   }
 
+  fun getDeviceTrash(): List<DeviceTrashItem> =
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) emptyList() else mediaTrashDelegate.trashedMedia()
+
+  fun restoreFromDeviceTrash(assetIds: List<String>, callback: (Result<List<String>>) -> Unit) {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+      callback(Result.failure(FlutterError("UNSUPPORTED", "Requires Android 11 or later", null)))
+      return
+    }
+    mediaTrashDelegate.restoreAssets(assetIds) { completeWhenActive(callback, it) }
+  }
+
   override fun onAttachedToActivity(binding: ActivityPluginBinding) {
     mediaTrashDelegate.onAttachedToActivity(binding)
   }

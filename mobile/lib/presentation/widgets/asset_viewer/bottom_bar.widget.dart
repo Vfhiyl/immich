@@ -4,6 +4,7 @@ import 'package:immich_mobile/domain/services/timeline.service.dart';
 import 'package:immich_mobile/extensions/build_context_extensions.dart';
 import 'package:immich_mobile/presentation/actions/action.dart';
 import 'package:immich_mobile/presentation/actions/delete.action.dart';
+import 'package:immich_mobile/presentation/actions/device_trash.action.dart';
 import 'package:immich_mobile/presentation/actions/edit_asset.action.dart';
 import 'package:immich_mobile/presentation/actions/restore.action.dart';
 import 'package:immich_mobile/presentation/actions/share.action.dart';
@@ -41,22 +42,31 @@ class ViewerBottomBar extends ConsumerWidget {
     final isReadonlyModeEnabled = ref.watch(readonlyModeProvider);
     final showingDetails = ref.watch(assetViewerProvider.select((s) => s.showingDetails));
     final isInLockedView = ref.watch(inLockedViewProvider);
-    final isInTrash = ref.watch(timelineServiceProvider).origin == TimelineOrigin.trash;
+    final origin = ref.watch(timelineServiceProvider).origin;
+    final isInTrash = origin == TimelineOrigin.trash;
 
     final originalTheme = context.themeData;
 
     final actions = <Widget>[
-      ..._actionColumnButtons(context, ref, const [RestoreAction(source: .viewer), ShareAction(source: .viewer)]),
+      // the device's trash: what is in it can only be restored or deleted for good
+      if (origin == TimelineOrigin.deviceTrash)
+        ..._actionColumnButtons(context, ref, const [
+          DeleteDeviceTrashAction(source: .viewer),
+          RestoreDeviceTrashAction(source: .viewer),
+        ])
+      else ...[
+        ..._actionColumnButtons(context, ref, const [RestoreAction(source: .viewer), ShareAction(source: .viewer)]),
 
-      if (!isInLockedView) ...[
-        if (!isInTrash) ...[
-          ..._actionColumnButtons(context, ref, const [
-            UploadAction(source: .viewer, showProgress: true),
-            EditAssetAction(source: .viewer),
-          ]),
-          if (asset.hasRemote) ImmichColorOverride(color: null, child: AddActionButton(originalTheme: originalTheme)),
+        if (!isInLockedView) ...[
+          if (!isInTrash) ...[
+            ..._actionColumnButtons(context, ref, const [
+              UploadAction(source: .viewer, showProgress: true),
+              EditAssetAction(source: .viewer),
+            ]),
+            if (asset.hasRemote) ImmichColorOverride(color: null, child: AddActionButton(originalTheme: originalTheme)),
+          ],
+          ..._actionColumnButtons(context, ref, const [DeleteAction(source: .viewer)]),
         ],
-        ..._actionColumnButtons(context, ref, const [DeleteAction(source: .viewer)]),
       ],
     ];
 

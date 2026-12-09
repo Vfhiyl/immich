@@ -13,6 +13,9 @@ import 'package:immich_mobile/services/cleanup.service.dart';
 /// for good where the device has no trash ([noTrash]: Android 11 and earlier)
 typedef DeviceRemovalPlan = ({bool systemConfirms, int batchSize, bool noTrash});
 
+/// What is done to the device's assets: removed (to its trash or for good), or restored from its trash
+enum DeviceChange { remove, restore }
+
 /// The assets removed by one request of the system, Android 11 and later: upstream's size (some devices fail larger
 /// requests: the list of the assets travels with the request, within Android's limit of a transaction). Whether the
 /// system asks to allow each request or not (Immich manages media): either way the system shows its own progress
@@ -66,15 +69,19 @@ class DeviceRemoval {
   ///  - while [remove] runs (with the size of its batches), how many of the [count] are removed, and whether the
   ///    system asks for each batch: the system tells no progress within one
   /// Returns how many were removed
+  ///
+  /// [change]: what is done to them, as the dialogs tell it (restoring them from the device's trash: the same
+  /// requests of the system, the same batches)
   Future<int> run({
     required int count,
     required Future<int> Function(int batchSize, void Function(int removed) onProgress) remove,
     Future<bool> Function(BuildContext context, DeviceRemovalPlan plan)? confirm,
+    DeviceChange change = DeviceChange.remove,
   }) async {
     if (count == 0 || !_navigator.mounted) {
       return 0;
     }
-    final plan = await _plan(count);
+    final plan = await _plan(count, change);
     if (plan == null || !_navigator.mounted) {
       return 0;
     }
@@ -91,6 +98,7 @@ class DeviceRemoval {
       context: _navigator.context,
       barrierDismissible: false,
       builder: (_) => _RemovalProgress(
+        change: change,
         removed: removed,
         count: count,
         confirmedBatch: plan.systemConfirms && batches > 1 ? plan.batchSize : null,
@@ -108,7 +116,7 @@ class DeviceRemoval {
     }
   }
 
-  Future<DeviceRemovalPlan?> _plan(int count) async {
+  Future<DeviceRemovalPlan?> _plan(int count, DeviceChange change) async {
     if (!CurrentPlatform.isAndroid) {
       return (systemConfirms: true, batchSize: _confirmedBatchIos, noTrash: false);
     }
@@ -125,7 +133,7 @@ class DeviceRemoval {
     if (!managesMedia && count > _requestBatchAndroid && _navigator.mounted) {
       final choice = await showDialog<bool>(
         context: _navigator.context,
-        builder: (_) => _ManageMediaOffer(count: count, batchSize: _requestBatchAndroid),
+        builder: (_) => _ManageMediaOffer(change: change, count: count, batchSize: _requestBatchAndroid),
       );
       if (choice == null) {
         return null;
@@ -142,8 +150,9 @@ class DeviceRemoval {
 
 /// Offers to let Immich manage media, so that the system does not ask to allow each batch: true to, false not to
 class _ManageMediaOffer extends StatelessWidget {
-  const _ManageMediaOffer({required this.count, required this.batchSize});
+  const _ManageMediaOffer({required this.change, required this.count, required this.batchSize});
 
+  final DeviceChange change;
   final int count;
   final int batchSize;
 
@@ -151,9 +160,18 @@ class _ManageMediaOffer extends StatelessWidget {
   Widget build(BuildContext context) {
     return AlertDialog(
       title: Text(context.t.manage_media_offer_title),
-      content: Text(
-        context.t.manage_media_offer_body(count: count, size: batchSize, times: (count / batchSize).ceil()),
-      ),
+      content: Text(switch (change) {
+        DeviceChange.remove => context.t.manage_media_offer_body(
+          count: count,
+          size: batchSize,
+          times: (count / batchSize).ceil(),
+        ),
+        DeviceChange.restore => context.t.manage_media_offer_body_restore(
+          count: count,
+          size: batchSize,
+          times: (count / batchSize).ceil(),
+        ),
+      }),
       actions: [
         TextButton(onPressed: () => Navigator.of(context).pop(false), child: Text(context.t.manage_media_offer_skip)),
         FilledButton(onPressed: () => Navigator.of(context).pop(true), child: Text(context.t.manage_media_offer_grant)),
@@ -163,8 +181,9 @@ class _ManageMediaOffer extends StatelessWidget {
 }
 
 class _RemovalProgress extends StatelessWidget {
-  const _RemovalProgress({required this.removed, required this.count, this.confirmedBatch});
+  const _RemovalProgress({required this.change, required this.removed, required this.count, this.confirmedBatch});
 
+  final DeviceChange change;
   final ValueNotifier<int> removed;
   final int count;
 
@@ -176,14 +195,20 @@ class _RemovalProgress extends StatelessWidget {
     return PopScope(
       canPop: false,
       child: AlertDialog(
-        title: Text(context.t.device_removal_title),
+        title: Text(switch (change) {
+          DeviceChange.remove => context.t.device_removal_title,
+          DeviceChange.restore => context.t.device_restore_title,
+        }),
         content: ValueListenableBuilder<int>(
           valueListenable: removed,
           builder: (context, value, _) => Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text(context.t.device_removal_progress(removed: value, count: count)),
+              Text(switch (change) {
+                DeviceChange.remove => context.t.device_removal_progress(removed: value, count: count),
+                DeviceChange.restore => context.t.device_restore_progress(restored: value, count: count),
+              }),
               const SizedBox(height: 12),
               LinearProgressIndicator(value: value / count),
               if (confirmedBatch != null) ...[
