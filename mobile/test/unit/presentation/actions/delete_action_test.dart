@@ -498,7 +498,7 @@ void main() {
       expect(find.text(t.move_to_device_trash), findsOneWidget);
       await respondToDialog(tester, confirm: true);
 
-      expect(removedInBatchesOf(), 500);
+      expect(removedInBatchesOf(), 2000);
     });
 
     testWidgets('Android 12 and later: the offer dismissed removes nothing', (tester) async {
@@ -513,9 +513,7 @@ void main() {
       verifyNever(() => deleteLocal(any()));
     });
 
-    testWidgets('Android 12 and later: with media managed already, no offer and batches to tell the progress by', (
-      tester,
-    ) async {
+    testWidgets('Android 12 and later: with media managed already, no offer, the app asks once', (tester) async {
       when(context.repository.permission.hasManageMediaPermission).thenAnswer((_) async => true);
 
       await pumpCleanup(tester, backedUp(2001));
@@ -523,7 +521,8 @@ void main() {
       expect(find.text(t.manage_media_offer_title), findsNothing);
       await respondToDialog(tester, confirm: true);
 
-      expect(removedInBatchesOf(), 500);
+      // (the system shows its own progress for each request even so: as few as for when it asks)
+      expect(removedInBatchesOf(), 2000);
     });
 
     testWidgets('Android 11: no offer, the system asks for each batch', (tester) async {

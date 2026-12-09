@@ -13,13 +13,17 @@ import 'package:immich_mobile/services/cleanup.service.dart';
 /// for good where the device has no trash ([noTrash]: Android 11 and earlier)
 typedef DeviceRemovalPlan = ({bool systemConfirms, int batchSize, bool noTrash});
 
-/// The assets the system removes at once when it asks the user to allow each batch: as few batches (questions) as
-/// can be. Upstream's sizes: Android 11 and later 2,000, iOS 10,000 (one question for all of them as a rule)
-const int _confirmedBatchAndroid = 2000;
+/// The assets removed by one request of the system, Android 11 and later: upstream's size (some devices fail larger
+/// requests: the list of the assets travels with the request, within Android's limit of a transaction). Whether the
+/// system asks to allow each request or not (Immich manages media): either way the system shows its own progress
+/// while it carries one out (when it takes over 300 ms, for at least 300 ms), so as few requests as can be
+const int _requestBatchAndroid = 2000;
+
+/// iOS: upstream's size (one question for all of them as a rule)
 const int _confirmedBatchIos = 10000;
 
-/// When the system does not ask: batches only to tell the progress by
-const int _unconfirmedBatch = 500;
+/// Android 10 and earlier: the app removes them itself, the system shows nothing; batches only to tell the progress by
+const int _legacyBatch = 500;
 
 /// Removes assets from the device, as the user sees it, wherever they are removed (selection actions, freeing up
 /// space, moving to the locked folder). Made as an action starts ([DeviceRemoval.of]): what it needs is read then, as
@@ -111,17 +115,17 @@ class DeviceRemoval {
     final sdkVersion = await _permissions.getAndroidSdkVersion();
     // Android 10 and earlier: the app removes them itself (legacy storage), the system asks nothing
     if (sdkVersion < 30) {
-      return (systemConfirms: false, batchSize: _unconfirmedBatch, noTrash: true);
+      return (systemConfirms: false, batchSize: _legacyBatch, noTrash: true);
     }
     // Android 11: the system asks for each batch, there is no way not to
     if (sdkVersion < 31) {
-      return (systemConfirms: true, batchSize: _confirmedBatchAndroid, noTrash: true);
+      return (systemConfirms: true, batchSize: _requestBatchAndroid, noTrash: true);
     }
     var managesMedia = await _permissions.hasManageMediaPermission();
-    if (!managesMedia && count > _confirmedBatchAndroid && _navigator.mounted) {
+    if (!managesMedia && count > _requestBatchAndroid && _navigator.mounted) {
       final choice = await showDialog<bool>(
         context: _navigator.context,
-        builder: (_) => _ManageMediaOffer(count: count, batchSize: _confirmedBatchAndroid),
+        builder: (_) => _ManageMediaOffer(count: count, batchSize: _requestBatchAndroid),
       );
       if (choice == null) {
         return null;
@@ -131,8 +135,8 @@ class DeviceRemoval {
       }
     }
     return managesMedia
-        ? (systemConfirms: false, batchSize: _unconfirmedBatch, noTrash: false)
-        : (systemConfirms: true, batchSize: _confirmedBatchAndroid, noTrash: false);
+        ? (systemConfirms: false, batchSize: _requestBatchAndroid, noTrash: false)
+        : (systemConfirms: true, batchSize: _requestBatchAndroid, noTrash: false);
   }
 }
 
