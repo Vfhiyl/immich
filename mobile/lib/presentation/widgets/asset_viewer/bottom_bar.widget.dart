@@ -4,10 +4,10 @@ import 'package:immich_mobile/domain/services/timeline.service.dart';
 import 'package:immich_mobile/extensions/build_context_extensions.dart';
 import 'package:immich_mobile/presentation/actions/action.dart';
 import 'package:immich_mobile/presentation/actions/delete.action.dart';
-import 'package:immich_mobile/presentation/actions/device_trash.action.dart';
 import 'package:immich_mobile/presentation/actions/edit_asset.action.dart';
 import 'package:immich_mobile/presentation/actions/restore.action.dart';
 import 'package:immich_mobile/presentation/actions/share.action.dart';
+import 'package:immich_mobile/presentation/actions/trash.action.dart';
 import 'package:immich_mobile/presentation/actions/upload.action.dart';
 import 'package:immich_mobile/presentation/widgets/action_buttons/add_action_button.widget.dart';
 import 'package:immich_mobile/presentation/widgets/asset_viewer/ocr_toggle_button.widget.dart';
@@ -16,6 +16,7 @@ import 'package:immich_mobile/providers/asset_viewer/asset_viewer.provider.dart'
 import 'package:immich_mobile/providers/infrastructure/readonly_mode.provider.dart';
 import 'package:immich_mobile/providers/infrastructure/timeline.provider.dart';
 import 'package:immich_mobile/providers/routes.provider.dart';
+import 'package:immich_mobile/providers/trash.provider.dart';
 import 'package:immich_mobile/widgets/asset_viewer/video_controls.dart';
 import 'package:immich_ui/immich_ui.dart';
 
@@ -42,17 +43,17 @@ class ViewerBottomBar extends ConsumerWidget {
     final isReadonlyModeEnabled = ref.watch(readonlyModeProvider);
     final showingDetails = ref.watch(assetViewerProvider.select((s) => s.showingDetails));
     final isInLockedView = ref.watch(inLockedViewProvider);
-    final origin = ref.watch(timelineServiceProvider).origin;
-    final isInTrash = origin == TimelineOrigin.trash;
+    final isInTrash = ref.watch(timelineServiceProvider).origin == TimelineOrigin.trash;
+    // the server's trash and the device's as one: what is in it can only be restored or deleted for good, both copies
+    final isMergedTrash = isInTrash && (ref.watch(deviceTrashSupportedProvider).valueOrNull ?? false);
 
     final originalTheme = context.themeData;
 
     final actions = <Widget>[
-      // the device's trash: what is in it can only be restored or deleted for good
-      if (origin == TimelineOrigin.deviceTrash)
+      if (isMergedTrash)
         ..._actionColumnButtons(context, ref, const [
-          DeleteDeviceTrashAction(source: .viewer),
-          RestoreDeviceTrashAction(source: .viewer),
+          DeleteTrashAction(source: .viewer),
+          RestoreTrashAction(source: .viewer),
         ])
       else ...[
         ..._actionColumnButtons(context, ref, const [RestoreAction(source: .viewer), ShareAction(source: .viewer)]),

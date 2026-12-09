@@ -11,6 +11,7 @@ import 'package:immich_mobile/data/db/main/dao/person.dart';
 import 'package:immich_mobile/data/db/main/dao/user_metadata.dart';
 import 'package:immich_mobile/data/db/main/database.drift.dart';
 import 'package:immich_mobile/data/db/main/database.steps.dart';
+import 'package:immich_mobile/data/db/main/removed_local_checksum.dart';
 import 'package:immich_mobile/data/db/main/table/app/settings.dart';
 import 'package:immich_mobile/data/db/main/table/app/store.dart';
 import 'package:immich_mobile/data/db/main/table/asset/edit.dart';
@@ -410,6 +411,7 @@ class Drift extends $Drift {
       await customStatement('PRAGMA temp_store = MEMORY');
       await TimelineIndex.configureConnection(this);
       await TimelineIndex.ensure(this);
+      await RemovedLocalChecksum.ensure(this);
     },
   );
 }

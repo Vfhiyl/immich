@@ -25,8 +25,6 @@ enum TimelineOrigin {
   remoteAssets,
   favorite,
   trash,
-  // the device's trash (Android 11 and later)
-  deviceTrash,
   archive,
   lockedFolder,
   video,

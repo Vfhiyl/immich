@@ -6,23 +6,24 @@ import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:immich_mobile/extensions/build_context_extensions.dart';
 import 'package:immich_mobile/generated/translations.g.dart';
 import 'package:immich_mobile/presentation/actions/action.widget.dart';
-import 'package:immich_mobile/presentation/actions/device_trash.action.dart';
+import 'package:immich_mobile/presentation/actions/asset_debug.action.dart';
+import 'package:immich_mobile/presentation/actions/trash.action.dart';
 import 'package:immich_mobile/presentation/widgets/action_buttons/base_action_button.widget.dart';
 import 'package:immich_mobile/presentation/widgets/bottom_sheet/trash_bottom_sheet.widget.dart';
 import 'package:immich_mobile/presentation/widgets/timeline/timeline.widget.dart';
-import 'package:immich_mobile/providers/device_trash.provider.dart';
 import 'package:immich_mobile/providers/infrastructure/action.provider.dart';
+import 'package:immich_mobile/providers/infrastructure/db.provider.dart';
 import 'package:immich_mobile/providers/infrastructure/timeline.provider.dart';
 import 'package:immich_mobile/providers/server_info.provider.dart';
+import 'package:immich_mobile/providers/trash.provider.dart';
 import 'package:immich_mobile/providers/user.provider.dart';
 import 'package:immich_mobile/repositories/device_trash.repository.dart';
 import 'package:immich_mobile/utils/bytes_units.dart';
 import 'package:immich_mobile/widgets/common/confirm_dialog.dart';
 import 'package:immich_mobile/widgets/common/immich_toast.dart';
 
-/// The trash: the server's, and where the device has a trash Immich can show (Android 11 and later), the device's in
-/// a tab of its own: they keep their items apart, for different times, and empty different places (the server's
-/// storage, the device's)
+/// The trash. Where the device has a trash Immich can show (Android 11 and later), the server's and the device's as
+/// one ([mergeTrash]), as of Google Photos and Apple Photos; elsewhere the server's
 @RoutePage()
 class TrashPage extends ConsumerWidget {
   const TrashPage({super.key});
@@ -30,38 +31,11 @@ class TrashPage extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final hasDeviceTrash = ref.watch(deviceTrashSupportedProvider).valueOrNull ?? false;
-    if (!hasDeviceTrash) {
-      return const _ServerTrash();
-    }
-    // (tabs switched by tapping them only: swiping selects photos)
-    return const DefaultTabController(
-      length: 2,
-      child: TabBarView(
-        physics: NeverScrollableScrollPhysics(),
-        children: [_ServerTrash(withTabs: true), _DeviceTrash()],
-      ),
-    );
+    return hasDeviceTrash ? const _MergedTrash() : const _ServerTrash();
   }
 }
 
-class _TrashTabs extends StatelessWidget implements PreferredSizeWidget {
-  const _TrashTabs();
-
-  @override
-  Size get preferredSize => const Size.fromHeight(kTextTabBarHeight);
-
-  @override
-  Widget build(BuildContext context) {
-    return TabBar(
-      tabs: [
-        Tab(text: context.t.trash_tab_server),
-        Tab(text: context.t.trash_tab_device),
-      ],
-    );
-  }
-}
-
-SliverAppBar _trashAppBar(BuildContext context, {required bool withTabs, required Widget menu}) {
+SliverAppBar _trashAppBar(BuildContext context, {required Widget menu}) {
   return SliverAppBar(
     title: Text(context.t.trash),
     floating: true,
@@ -70,14 +44,11 @@ SliverAppBar _trashAppBar(BuildContext context, {required bool withTabs, require
     centerTitle: true,
     elevation: 0,
     actions: [menu],
-    bottom: withTabs ? const _TrashTabs() : null,
   );
 }
 
 class _ServerTrash extends StatelessWidget {
-  const _ServerTrash({this.withTabs = false});
-
-  final bool withTabs;
+  const _ServerTrash();
 
   @override
   Widget build(BuildContext context) {
@@ -95,7 +66,7 @@ class _ServerTrash extends StatelessWidget {
         }),
       ],
       child: Timeline(
-        appBar: _trashAppBar(context, withTabs: withTabs, menu: const _TrashKebabMenu()),
+        appBar: _trashAppBar(context, menu: const _TrashKebabMenu()),
         topSliverWidgetHeight: 24,
         topSliverWidget: Consumer(
           builder: (context, ref, child) {
@@ -113,16 +84,21 @@ class _ServerTrash extends StatelessWidget {
   }
 }
 
-/// The device's trash: what any app trashed on the device, until the system deletes it for good. Read again as the
-/// app comes back (other apps change it too)
-class _DeviceTrash extends ConsumerStatefulWidget {
-  const _DeviceTrash();
+final _trashTimelineProvider = Provider<TrashTimeline>(
+  (ref) => throw UnimplementedError('Overridden by the trash page'),
+  dependencies: const [],
+);
+
+/// The server's trash and the device's as one. The device's is read again as the app comes back (other apps change
+/// it too)
+class _MergedTrash extends ConsumerStatefulWidget {
+  const _MergedTrash();
 
   @override
-  ConsumerState<_DeviceTrash> createState() => _DeviceTrashState();
+  ConsumerState<_MergedTrash> createState() => _MergedTrashState();
 }
 
-class _DeviceTrashState extends ConsumerState<_DeviceTrash> {
+class _MergedTrashState extends ConsumerState<_MergedTrash> {
   late final AppLifecycleListener _lifecycle;
 
   @override
@@ -139,23 +115,15 @@ class _DeviceTrashState extends ConsumerState<_DeviceTrash> {
 
   @override
   Widget build(BuildContext context) {
-    final trash = ref.watch(deviceTrashProvider);
-    final entries = trash.valueOrNull;
-    if (entries == null || entries.isEmpty) {
+    final device = ref.watch(deviceTrashProvider);
+    // (the device's trash read first: the server's alone would show its items twice a moment)
+    final entries = device.valueOrNull ?? (device.hasError ? const <DeviceTrashEntry>[] : null);
+    if (entries == null) {
       return Scaffold(
         body: CustomScrollView(
           slivers: [
-            _trashAppBar(context, withTabs: true, menu: const SizedBox.shrink()),
-            SliverFillRemaining(
-              hasScrollBody: false,
-              child: Center(
-                child: trash.hasError
-                    ? Text(context.t.scaffold_body_error_occurred)
-                    : entries == null
-                    ? const CircularProgressIndicator()
-                    : Text(context.t.device_trash_empty, style: context.textTheme.bodyLarge),
-              ),
-            ),
+            _trashAppBar(context, menu: const SizedBox.shrink()),
+            const SliverFillRemaining(hasScrollBody: false, child: Center(child: CircularProgressIndicator())),
           ],
         ),
       );
@@ -163,41 +131,63 @@ class _DeviceTrashState extends ConsumerState<_DeviceTrash> {
 
     return ProviderScope(
       overrides: [
-        timelineServiceProvider.overrideWith((ref) {
-          final timeline = DeviceTrashTimeline(ref.read(timelineFactoryProvider).groupBy);
+        _trashTimelineProvider.overrideWith((ref) {
+          final user = ref.watch(currentUserProvider);
+          if (user == null) {
+            throw Exception('User must be logged in to access trash');
+          }
+          final groupBy = ref.read(timelineFactoryProvider).groupBy;
+          final timeline = TrashTimeline(
+            ref.watch(driftProvider).timelineRepository.trash(user.id, groupBy),
+            groupBy,
+            ref.read(deviceTrashProvider).valueOrNull ?? const [],
+          );
           ref.listen(deviceTrashProvider, (_, next) {
-            final entries = next.valueOrNull;
-            if (entries != null) {
-              timeline.update(entries);
+            if (next.valueOrNull case final entries?) {
+              timeline.updateDevice(entries);
             }
-          }, fireImmediately: true);
+          });
           ref.onDispose(timeline.dispose);
-          return timeline.service;
+          return timeline;
         }),
+        timelineServiceProvider.overrideWith((ref) => ref.watch(_trashTimelineProvider).service),
       ],
       child: Timeline(
-        appBar: _trashAppBar(context, withTabs: true, menu: const _DeviceTrashKebabMenu()),
+        appBar: _trashAppBar(context, menu: const _MergedTrashKebabMenu()),
         topSliverWidgetHeight: 24,
         topSliverWidget: SliverPadding(
           padding: const EdgeInsets.all(16.0),
-          sliver: SliverToBoxAdapter(child: Text(_info(context, entries))),
+          sliver: SliverToBoxAdapter(child: _MergedTrashInfo(entries: entries)),
         ),
-        bottomSheet: const _DeviceTrashBottomBar(),
+        bottomSheet: const _MergedTrashBottomBar(),
       ),
     );
   }
+}
 
-  String _info(BuildContext context, List<DeviceTrashEntry> entries) {
-    final now = DateTime.now();
-    final firstExpiry = entries.map((entry) => entry.expiresAt).reduce((a, b) => a.isBefore(b) ? a : b);
-    final days = (firstExpiry.difference(now).inHours / 24).ceil().clamp(0, 9999);
-    final size = entries.fold(0, (sum, entry) => sum + entry.size);
-    return context.t.device_trash_info(count: entries.length, space: formatBytes(size), days: days);
+/// How long the server keeps what is in its trash, and what of it the device's trash still keeps
+class _MergedTrashInfo extends ConsumerWidget {
+  const _MergedTrashInfo({required this.entries});
+
+  final List<DeviceTrashEntry> entries;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final trashDays = ref.watch(serverInfoProvider.select((v) => v.serverConfig.trashDays));
+    final lines = [context.t.trash_page_info(days: trashDays)];
+    if (entries.isNotEmpty) {
+      final now = DateTime.now();
+      final firstExpiry = entries.map((entry) => entry.expiresAt).reduce((a, b) => a.isBefore(b) ? a : b);
+      final days = (firstExpiry.difference(now).inHours / 24).ceil().clamp(0, 9999);
+      final size = entries.fold(0, (sum, entry) => sum + entry.size);
+      lines.add(context.t.device_trash_info(count: entries.length, space: formatBytes(size), days: days));
+    }
+    return Text(lines.join('\n'));
   }
 }
 
-class _DeviceTrashBottomBar extends StatelessWidget {
-  const _DeviceTrashBottomBar();
+class _MergedTrashBottomBar extends StatelessWidget {
+  const _MergedTrashBottomBar();
 
   @override
   Widget build(BuildContext context) {
@@ -211,8 +201,9 @@ class _DeviceTrashBottomBar extends StatelessWidget {
           child: Row(
             mainAxisAlignment: MainAxisAlignment.spaceEvenly,
             children: <ActionColumnButton>[
-              .new(action: DeleteDeviceTrashAction(source: .timeline)),
-              .new(action: RestoreDeviceTrashAction(source: .timeline)),
+              .new(action: AssetDebugAction(source: .timeline)),
+              .new(action: DeleteTrashAction(source: .timeline)),
+              .new(action: RestoreTrashAction(source: .timeline)),
             ],
           ),
         ),
@@ -221,13 +212,15 @@ class _DeviceTrashBottomBar extends StatelessWidget {
   }
 }
 
-/// Restores everything in the device's trash, or empties it
-class _DeviceTrashKebabMenu extends ConsumerWidget {
-  const _DeviceTrashKebabMenu();
+/// Empties the trash as one, or restores all of it
+class _MergedTrashKebabMenu extends ConsumerWidget {
+  const _MergedTrashKebabMenu();
 
-  List<String> _ids(WidgetRef ref) => [
-    for (final entry in ref.read(deviceTrashProvider).valueOrNull ?? const <DeviceTrashEntry>[]) entry.asset.id,
-  ];
+  List<TrashItem> _all(WidgetRef ref) => trashItems(
+    ref.read(_trashTimelineProvider).assets,
+    userId: ref.read(authUserProvider).id,
+    deviceTrash: ref.read(deviceTrashProvider).valueOrNull ?? const <DeviceTrashEntry>[],
+  );
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -238,21 +231,23 @@ class _DeviceTrashKebabMenu extends ConsumerWidget {
         BaseActionButton(
           label: context.t.empty_trash,
           iconData: Icons.delete_forever_outlined,
-          onPressed: () {
-            final ids = _ids(ref);
-            deleteFromDeviceTrash(
-              context,
-              ref,
-              ids,
-              confirmation: context.t.device_trash_empty_confirmation(count: ids.length),
-            ).ignore();
-          },
+          onPressed: () =>
+              deleteFromTrash(context, ref, _all(ref), confirmation: context.t.empty_trash_confirmation).ignore(),
           menuItem: true,
         ),
         BaseActionButton(
           label: context.t.restore_all,
           iconData: Icons.restore_outlined,
-          onPressed: () => restoreFromDeviceTrash(context, ref, _ids(ref)).ignore(),
+          onPressed: () async {
+            final confirmed = await showDialog<bool>(
+              context: context,
+              builder: (_) =>
+                  ConfirmDialog(title: context.t.restore_all, content: context.t.assets_restore_confirmation),
+            );
+            if (confirmed == true && context.mounted) {
+              await restoreFromTrash(context, ref, _all(ref));
+            }
+          },
           menuItem: true,
         ),
       ],

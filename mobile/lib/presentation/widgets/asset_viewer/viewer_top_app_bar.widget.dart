@@ -36,8 +36,9 @@ class ViewerTopAppBar extends ConsumerWidget implements PreferredSizeWidget {
 
     final isInLockedView = ref.watch(inLockedViewProvider);
     final isReadonlyModeEnabled = ref.watch(readonlyModeProvider);
-    // the device's trash: nothing but restoring or deleting for good (the bottom bar)
-    final isInDeviceTrash = ref.watch(timelineServiceProvider.select((s) => s.origin)) == TimelineOrigin.deviceTrash;
+    // a photo only in the device's trash: nothing but restoring or deleting it for good (the bottom bar)
+    final isInDeviceTrash =
+        asset is LocalAsset && ref.watch(timelineServiceProvider.select((s) => s.origin)) == TimelineOrigin.trash;
 
     final showingDetails = ref.watch(assetViewerProvider.select((state) => state.showingDetails));
 
