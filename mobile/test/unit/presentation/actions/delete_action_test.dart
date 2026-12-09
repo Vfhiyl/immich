@@ -5,8 +5,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:immich_mobile/domain/models/asset/base_asset.model.dart';
-import 'package:immich_mobile/domain/models/store.model.dart';
-import 'package:immich_mobile/domain/services/store.service.dart';
 import 'package:immich_mobile/generated/translations.g.dart';
 import 'package:immich_mobile/presentation/actions/action.widget.dart';
 import 'package:immich_mobile/presentation/actions/delete.action.dart';
@@ -33,9 +31,16 @@ void main() {
 
   tearDown(() async {
     debugDefaultTargetPlatformOverride = null;
-    await StoreService.I.put(StoreKey.manageLocalMediaAndroid, false);
     await context.dispose();
   });
+
+  /// The device copies [ids] removed, however (to the trash or not, in whichever batches)
+  Future<int> deleteLocal(List<String> ids) => cleanupService.deleteLocalAssets(
+    ids,
+    permanently: any(named: 'permanently'),
+    batchSize: any(named: 'batchSize'),
+    onProgress: any(named: 'onProgress'),
+  );
 
   RemoteAsset owned({AssetVisibility visibility = .timeline, DateTime? deletedAt, String? localId}) =>
       RemoteAssetFactory.create(
@@ -85,7 +90,7 @@ void main() {
 
         verify(() => assetService.trash([asset.id])).called(1);
         verifyNever(() => assetService.delete(any()));
-        verifyNever(() => cleanupService.deleteLocalAssets(any()));
+        verifyNever(() => deleteLocal(any()));
       });
 
       testWidgets('ignores assets owned by someone else', (tester) async {
@@ -99,25 +104,25 @@ void main() {
       });
 
       testWidgets('trashes a merged asset and removes its device copy', (tester) async {
-        when(() => cleanupService.deleteLocalAssets(['local'])).thenAnswer((_) async => 1);
+        when(() => deleteLocal(['local'])).thenAnswer((_) async => 1);
         final asset = owned(localId: 'local');
 
         await pumpDelete(tester, {asset});
         await tester.pumpAndSettle();
 
-        verify(() => cleanupService.deleteLocalAssets(['local'])).called(1);
+        verify(() => deleteLocal(['local'])).called(1);
         verify(() => assetService.trash([asset.id])).called(1);
       });
 
       testWidgets('does not trash a merged asset when the MANAGE_MEDIA prompt is cancelled', (tester) async {
         debugDefaultTargetPlatformOverride = TargetPlatform.android;
-        await StoreService.I.put(StoreKey.manageLocalMediaAndroid, true);
+        when(context.repository.permission.hasManageMediaPermission).thenAnswer((_) async => true);
         final asset = owned(localId: 'local');
 
         await pumpDelete(tester, {asset});
         await respondToDialog(tester, confirm: false);
 
-        verifyNever(() => cleanupService.deleteLocalAssets(any()));
+        verifyNever(() => deleteLocal(any()));
         verifyNever(() => assetService.trash(any()));
         verifyNever(() => assetService.delete(any()));
         debugDefaultTargetPlatformOverride = null;
@@ -126,13 +131,13 @@ void main() {
       testWidgets('does not trash a merged asset when the Android system prompt is cancelled', (tester) async {
         debugDefaultTargetPlatformOverride = TargetPlatform.android;
         when(context.repository.permission.getAndroidSdkVersion).thenAnswer((_) async => 30);
-        when(() => cleanupService.deleteLocalAssets(['local'])).thenAnswer((_) async => 0);
+        when(() => deleteLocal(['local'])).thenAnswer((_) async => 0);
         final asset = owned(localId: 'local');
 
         await pumpDelete(tester, {asset});
         await tester.pumpAndSettle();
 
-        verify(() => cleanupService.deleteLocalAssets(['local'])).called(1);
+        verify(() => deleteLocal(['local'])).called(1);
         verifyNever(() => assetService.trash(any()));
         verifyNever(() => assetService.delete(any()));
         debugDefaultTargetPlatformOverride = null;
@@ -141,7 +146,7 @@ void main() {
       testWidgets('finishes trashing when the action context is disposed during local cleanup', (tester) async {
         final asset = owned(localId: 'local');
         final cleanupResult = Completer<int>();
-        when(() => cleanupService.deleteLocalAssets(['local'])).thenAnswer((_) => cleanupResult.future);
+        when(() => deleteLocal(['local'])).thenAnswer((_) => cleanupResult.future);
         var showAction = true;
         late StateSetter updateHost;
 
@@ -207,7 +212,7 @@ void main() {
         await respondToDialog(tester, confirm: true);
 
         verify(() => assetService.delete([asset.id])).called(1);
-        verify(() => cleanupService.deleteLocalAssets(['local'])).called(1);
+        verify(() => deleteLocal(['local'])).called(1);
       });
 
       testWidgets('permanently deletes already trashed assets even with trash enabled', (tester) async {
@@ -227,7 +232,7 @@ void main() {
         await respondToDialog(tester, confirm: true);
 
         verify(() => assetService.delete([asset.id])).called(1);
-        verify(() => cleanupService.deleteLocalAssets(['local'])).called(1);
+        verify(() => deleteLocal(['local'])).called(1);
       });
 
       testWidgets('does nothing when the confirmation is cancelled', (tester) async {
@@ -237,7 +242,7 @@ void main() {
         await respondToDialog(tester, confirm: false);
 
         verifyNever(() => assetService.delete(any()));
-        verifyNever(() => cleanupService.deleteLocalAssets(any()));
+        verifyNever(() => deleteLocal(any()));
       });
     });
 
@@ -248,7 +253,7 @@ void main() {
         await pumpDelete(tester, {asset});
         await tester.pumpAndSettle();
 
-        verify(() => cleanupService.deleteLocalAssets([asset.id])).called(1);
+        verify(() => deleteLocal([asset.id])).called(1);
         verifyNever(() => assetService.trash(any()));
         verifyNever(() => assetService.delete(any()));
       });
@@ -280,13 +285,13 @@ void main() {
 
         expect(find.byType(ConfirmDialog), findsNothing);
         verify(() => assetService.delete([asset.id])).called(1);
-        verify(() => cleanupService.deleteLocalAssets(['local'])).called(1);
+        verify(() => deleteLocal(['local'])).called(1);
         debugDefaultTargetPlatformOverride = null;
       });
 
       testWidgets('local only delete on Android with MANAGE_MEDIA shows the prompt', (tester) async {
         debugDefaultTargetPlatformOverride = TargetPlatform.android;
-        await StoreService.I.put(StoreKey.manageLocalMediaAndroid, true);
+        when(context.repository.permission.hasManageMediaPermission).thenAnswer((_) async => true);
         final asset = LocalAssetFactory.create();
 
         await pumpDelete(tester, {asset});
@@ -296,20 +301,20 @@ void main() {
         await tester.tap(find.byType(TextButton).at(1)); // confirm
         await tester.pumpAndSettle();
 
-        verify(() => cleanupService.deleteLocalAssets([asset.id])).called(1);
+        verify(() => deleteLocal([asset.id])).called(1);
         // Has to be cleared inside the body; the framework asserts on it before tearDown runs.
         debugDefaultTargetPlatformOverride = null;
       });
 
       testWidgets('local only delete on Android with MANAGE_MEDIA deletes nothing when cancelled', (tester) async {
         debugDefaultTargetPlatformOverride = TargetPlatform.android;
-        await StoreService.I.put(StoreKey.manageLocalMediaAndroid, true);
+        when(context.repository.permission.hasManageMediaPermission).thenAnswer((_) async => true);
         final asset = LocalAssetFactory.create();
 
         await pumpDelete(tester, {asset});
         await respondToDialog(tester, confirm: false);
 
-        verifyNever(() => cleanupService.deleteLocalAssets(any()));
+        verifyNever(() => deleteLocal(any()));
         debugDefaultTargetPlatformOverride = null;
       });
 
@@ -322,7 +327,7 @@ void main() {
         await tester.pumpAndSettle();
 
         expect(find.byType(ConfirmDialog), findsNothing);
-        verify(() => cleanupService.deleteLocalAssets([asset.id])).called(1);
+        verify(() => deleteLocal([asset.id])).called(1);
         debugDefaultTargetPlatformOverride = null;
       });
 
@@ -336,7 +341,7 @@ void main() {
         expect(find.text(StaticTranslations.instance.delete_dialog_alert_local), findsOneWidget);
         await respondToDialog(tester, confirm: true);
 
-        verify(() => cleanupService.deleteLocalAssets([asset.id])).called(1);
+        verify(() => deleteLocal([asset.id])).called(1);
         debugDefaultTargetPlatformOverride = null;
       });
 
@@ -345,7 +350,7 @@ void main() {
         when(context.repository.permission.getAndroidSdkVersion).thenAnswer((_) async => 28);
         final backedUp = owned(localId: 'local');
         final localOnly = LocalAssetFactory.create();
-        when(() => cleanupService.deleteLocalAssets(['local', localOnly.id])).thenAnswer((_) async => 1);
+        when(() => deleteLocal(['local', localOnly.id])).thenAnswer((_) async => 1);
 
         await pumpDelete(tester, {backedUp, localOnly});
         await tester.pump(const Duration(milliseconds: 300));
@@ -353,7 +358,7 @@ void main() {
         await respondToDialog(tester, confirm: true);
 
         verify(() => assetService.trash([backedUp.id])).called(1);
-        verify(() => cleanupService.deleteLocalAssets(['local', localOnly.id])).called(1);
+        verify(() => deleteLocal(['local', localOnly.id])).called(1);
         debugDefaultTargetPlatformOverride = null;
       });
     });
@@ -381,7 +386,7 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      verify(() => cleanupService.deleteLocalAssets([backedUp.id])).called(1);
+      verify(() => deleteLocal([backedUp.id])).called(1);
     });
 
     testWidgets('is hidden when no backed up assets are selected', (tester) async {
@@ -408,7 +413,149 @@ void main() {
       expect(find.text(StaticTranslations.instance.delete_dialog_alert_local), findsOneWidget);
       await respondToDialog(tester, confirm: true);
 
-      verify(() => cleanupService.deleteLocalAssets([asset.id])).called(1);
+      verify(() => deleteLocal([asset.id])).called(1);
+      debugDefaultTargetPlatformOverride = null;
+    });
+  });
+
+  group('removal from the device', () {
+    final t = StaticTranslations.instance;
+
+    Future<void> pumpCleanup(WidgetTester tester, List<LocalAsset> assets) => tester.pumpTestAction(
+      context,
+      const CleanupLocalAction(source: .timeline),
+      overrides: context.selected(assets.toSet()),
+    );
+
+    List<LocalAsset> backedUp(int count) =>
+        List.generate(count, (i) => LocalAssetFactory.create(id: 'local-$i', remoteId: 'remote-$i'));
+
+    /// The batch size the device copies were removed in
+    int removedInBatchesOf() =>
+        verify(
+              () => cleanupService.deleteLocalAssets(
+                any(),
+                permanently: any(named: 'permanently'),
+                batchSize: captureAny(named: 'batchSize'),
+                onProgress: any(named: 'onProgress'),
+              ),
+            ).captured.single
+            as int;
+
+    testWidgets('tells how many are removed while it removes them', (tester) async {
+      final result = Completer<int>();
+      void Function(int)? onProgress;
+      when(() => deleteLocal(any())).thenAnswer((invocation) {
+        onProgress = invocation.namedArguments[#onProgress] as void Function(int)?;
+        return result.future;
+      });
+
+      await pumpCleanup(tester, backedUp(2));
+      await tester.pump();
+      expect(find.text(t.device_removal_title), findsOneWidget);
+      expect(find.text(t.device_removal_progress(removed: 0, count: 2)), findsOneWidget);
+
+      onProgress!(1);
+      await tester.pump();
+      expect(find.text(t.device_removal_progress(removed: 1, count: 2)), findsOneWidget);
+
+      result.complete(2);
+      await tester.pumpAndSettle();
+      expect(find.text(t.device_removal_title), findsNothing);
+    });
+
+    testWidgets('Android 12 and later: within one batch the system asks, so the app does not', (tester) async {
+      await pumpCleanup(tester, backedUp(3));
+      await tester.pumpAndSettle();
+
+      expect(find.byType(ConfirmDialog), findsNothing);
+      expect(find.text(t.manage_media_offer_title), findsNothing);
+      expect(removedInBatchesOf(), 2000);
+    });
+
+    testWidgets('Android 12 and later: more than one batch, going on allowing each one', (tester) async {
+      await pumpCleanup(tester, backedUp(2001));
+      await tester.pump();
+
+      expect(find.text(t.manage_media_offer_title), findsOneWidget);
+      await tester.tap(find.text(t.manage_media_offer_skip));
+      await tester.pumpAndSettle();
+
+      verifyNever(context.repository.permission.requestManageMediaPermission);
+      expect(removedInBatchesOf(), 2000);
+    });
+
+    testWidgets('Android 12 and later: more than one batch, letting Immich manage media', (tester) async {
+      when(context.repository.permission.requestManageMediaPermission).thenAnswer((_) async => true);
+
+      await pumpCleanup(tester, backedUp(2001));
+      await tester.pump();
+      await tester.tap(find.text(t.manage_media_offer_grant));
+      // (not settled: the action shows that it runs as long as it asks)
+      await tester.pump(const Duration(milliseconds: 300));
+
+      // the system asks no more: the app does, once
+      expect(find.text(t.move_to_device_trash), findsOneWidget);
+      await respondToDialog(tester, confirm: true);
+
+      expect(removedInBatchesOf(), 500);
+    });
+
+    testWidgets('Android 12 and later: the offer dismissed removes nothing', (tester) async {
+      await pumpCleanup(tester, backedUp(2001));
+      await tester.pump();
+      expect(find.text(t.manage_media_offer_title), findsOneWidget);
+
+      await tester.tapAt(const Offset(5, 5));
+      await tester.pumpAndSettle();
+
+      expect(find.text(t.manage_media_offer_title), findsNothing);
+      verifyNever(() => deleteLocal(any()));
+    });
+
+    testWidgets('Android 12 and later: with media managed already, no offer and batches to tell the progress by', (
+      tester,
+    ) async {
+      when(context.repository.permission.hasManageMediaPermission).thenAnswer((_) async => true);
+
+      await pumpCleanup(tester, backedUp(2001));
+      await tester.pump();
+      expect(find.text(t.manage_media_offer_title), findsNothing);
+      await respondToDialog(tester, confirm: true);
+
+      expect(removedInBatchesOf(), 500);
+    });
+
+    testWidgets('Android 11: no offer, the system asks for each batch', (tester) async {
+      when(context.repository.permission.getAndroidSdkVersion).thenAnswer((_) async => 30);
+
+      await pumpCleanup(tester, backedUp(2001));
+      await tester.pumpAndSettle();
+
+      expect(find.text(t.manage_media_offer_title), findsNothing);
+      expect(find.byType(ConfirmDialog), findsNothing);
+      expect(removedInBatchesOf(), 2000);
+    });
+
+    testWidgets('Android 10 and earlier: the app asks, batches to tell the progress by', (tester) async {
+      when(context.repository.permission.getAndroidSdkVersion).thenAnswer((_) async => 29);
+
+      await pumpCleanup(tester, backedUp(2001));
+      await tester.pump();
+      expect(find.text(t.delete_dialog_title), findsOneWidget);
+      await respondToDialog(tester, confirm: true);
+
+      expect(removedInBatchesOf(), 500);
+    });
+
+    testWidgets('iOS: the system asks, for as many as it takes at once', (tester) async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+
+      await pumpCleanup(tester, backedUp(2001));
+      await tester.pumpAndSettle();
+
+      expect(find.byType(ConfirmDialog), findsNothing);
+      expect(removedInBatchesOf(), 10000);
       debugDefaultTargetPlatformOverride = null;
     });
   });

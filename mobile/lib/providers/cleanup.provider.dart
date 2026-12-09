@@ -140,7 +140,8 @@ class CleanupNotifier extends StateNotifier<CleanupState> {
     }
   }
 
-  Future<int> deleteAssets() async {
+  /// Removes the assets to delete from the device, [batchSize] at a time, telling [onProgress] how many are removed
+  Future<int> deleteAssets({int? batchSize, void Function(int removed)? onProgress}) async {
     if (state.assetsToDelete.isEmpty) {
       return 0;
     }
@@ -154,6 +155,8 @@ class CleanupNotifier extends StateNotifier<CleanupState> {
       final deletedCount = await _cleanupService.deleteLocalAssets(
         state.assetsToDelete.map((a) => a.id).toList(),
         permanently: CurrentPlatform.isAndroid,
+        batchSize: batchSize,
+        onProgress: onProgress,
       );
 
       state = state.copyWith(assetsToDelete: [], isDeleting: false);

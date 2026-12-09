@@ -10,6 +10,7 @@ import 'package:immich_mobile/extensions/build_context_extensions.dart';
 import 'package:immich_mobile/extensions/datetime_extensions.dart';
 import 'package:immich_mobile/extensions/platform_extensions.dart';
 import 'package:immich_mobile/generated/translations.g.dart';
+import 'package:immich_mobile/presentation/widgets/device_removal.dart';
 import 'package:immich_mobile/providers/cleanup.provider.dart';
 import 'package:immich_mobile/providers/haptic_feedback.provider.dart';
 import 'package:immich_mobile/providers/infrastructure/album.provider.dart';
@@ -151,11 +152,15 @@ class _FreeUpSpaceSettingsState extends ConsumerState<FreeUpSpaceSettings> {
           _DeleteConfirmationDialog(assetCount: state.assetsToDelete.length, cutoffDate: state.selectedDate!),
     );
 
-    if (confirmed != true || !context.mounted) {
+    if (confirmed != true || !mounted) {
       return;
     }
 
-    final deletedCount = await ref.read(cleanupProvider.notifier).deleteAssets();
+    final cleanup = ref.read(cleanupProvider.notifier);
+    final deletedCount = await DeviceRemoval.of(context, ref).run(
+      count: state.assetsToDelete.length,
+      remove: (batchSize, onProgress) => cleanup.deleteAssets(batchSize: batchSize, onProgress: onProgress),
+    );
 
     if (mounted && deletedCount > 0) {
       ref.read(hapticFeedbackProvider.notifier).heavyImpact();

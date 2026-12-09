@@ -154,6 +154,12 @@ abstract class NativeSyncApi {
   @async
   bool restoreFromTrashById(String mediaId, int type);
 
+  /// Android 11 and later: removes the device's assets [assetIds] at once, to its trash when [toTrash] or for good,
+  /// with one confirmation of the system (none when the app may manage media). Returns those no longer on the device
+  /// (or in its trash, when [toTrash]) once the system is done, as it tells no progress
+  @async
+  List<String> removeFromDevice(List<String> assetIds, bool toTrash);
+
   @TaskQueue(type: TaskQueueType.serialBackgroundThread)
   List<CloudIdResult> getCloudIdForAssetIds(List<String> assetIds);
 }

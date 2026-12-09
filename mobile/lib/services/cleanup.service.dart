@@ -33,23 +33,32 @@ class CleanupService {
     );
   }
 
-  /// Removes the device copies of [localIds], to the device's trash where there is one, or at once when [permanently]
-  Future<int> deleteLocalAssets(List<String> localIds, {bool permanently = false}) async {
+  /// Removes the device copies of [localIds], to the device's trash where there is one, or at once when [permanently]:
+  /// [batchSize] at a time (each one a request of the system, which may ask the user to allow it), telling
+  /// [onProgress] how many are removed after each. Stops when the user does not allow a batch (none of it removed)
+  Future<int> deleteLocalAssets(
+    List<String> localIds, {
+    bool permanently = false,
+    int? batchSize,
+    void Function(int removed)? onProgress,
+  }) async {
     if (localIds.isEmpty) {
       return 0;
     }
 
+    final size = batchSize ?? _deleteBatchSize;
     int deletedCount = 0;
 
-    for (int index = 0; index < localIds.length; index += _deleteBatchSize) {
-      final end = index + _deleteBatchSize < localIds.length ? index + _deleteBatchSize : localIds.length;
-      final batch = localIds.sublist(index, end);
+    for (int index = 0; index < localIds.length; index += size) {
+      final batch = localIds.sublist(index, (index + size).clamp(0, localIds.length));
 
       final deletedIds = await _assetMediaRepository.deleteAll(batch, trash: !permanently);
-      if (deletedIds.isNotEmpty) {
-        await _localAssetRepository.deleteAssets(deletedIds);
-        deletedCount += deletedIds.length;
+      if (deletedIds.isEmpty) {
+        break;
       }
+      await _localAssetRepository.deleteAssets(deletedIds);
+      deletedCount += deletedIds.length;
+      onProgress?.call(deletedCount);
     }
 
     return deletedCount;

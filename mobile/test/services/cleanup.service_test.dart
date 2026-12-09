@@ -83,6 +83,41 @@ void main() {
     });
   });
 
+  group('CleanupService.deleteLocalAssets in batches the caller sets', () {
+    test('removes them in batches of the given size, telling how many are removed after each', () async {
+      final ids = List.generate(1200, (i) => 'asset-$i');
+      when(
+        () => assetMediaRepository.deleteAll(any(), trash: any(named: 'trash')),
+      ).thenAnswer((invocation) async => (invocation.positionalArguments.first as List<String>).toList());
+      when(() => localAssetRepository.deleteAssets(any())).thenAnswer((_) async {});
+      final progress = <int>[];
+
+      final result = await sut.deleteLocalAssets(ids, batchSize: 500, onProgress: progress.add);
+
+      expect(result, 1200);
+      expect(progress, [500, 1000, 1200]);
+      verify(() => assetMediaRepository.deleteAll(any(), trash: true)).called(3);
+    });
+
+    test('stops when the user does not allow a batch (none of it removed)', () async {
+      final ids = List.generate(5, (i) => 'asset-$i');
+      var call = 0;
+      when(() => assetMediaRepository.deleteAll(any(), trash: any(named: 'trash'))).thenAnswer((invocation) async {
+        // the second batch is not allowed
+        return call++ == 1 ? <String>[] : (invocation.positionalArguments.first as List<String>).toList();
+      });
+      when(() => localAssetRepository.deleteAssets(any())).thenAnswer((_) async {});
+      final progress = <int>[];
+
+      final result = await sut.deleteLocalAssets(ids, batchSize: 2, onProgress: progress.add);
+
+      expect(result, 2);
+      expect(progress, [2]);
+      verify(() => assetMediaRepository.deleteAll(any(), trash: true)).called(2);
+      verify(() => localAssetRepository.deleteAssets(any())).called(1);
+    });
+  });
+
   group('CleanupService.getDefaultKeepAlbumIds', () {
     test('keeps the albums of messaging apps, by the folders they save to on Android', () {
       final albums = [

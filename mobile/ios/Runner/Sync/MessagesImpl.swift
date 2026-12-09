@@ -478,6 +478,11 @@ class NativeSyncApiImpl: ImmichPlugin, NativeSyncApi, FlutterPlugin {
   func restoreFromTrashById(mediaId: String, type: Int64, completion: @escaping (Result<Bool, Error>) -> Void) {
     completion(.success(false))
   }
+
+  /// Android only: iOS removes assets through the photo library's own request (photo_manager)
+  func removeFromDevice(assetIds: [String], toTrash: Bool, completion: @escaping (Result<[String], Error>) -> Void) {
+    completion(.failure(PigeonError(code: "UNSUPPORTED", message: "Android only", details: nil)))
+  }
   
   private func getAssetsFromAlbum(in album: PHAssetCollection, options: PHFetchOptions) -> PHFetchResult<PHAsset> {
     // Ensure to actually getting all assets for the Recents album

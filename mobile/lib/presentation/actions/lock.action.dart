@@ -4,6 +4,7 @@ import 'package:immich_mobile/constants/enums.dart';
 import 'package:immich_mobile/extensions/platform_extensions.dart';
 import 'package:immich_mobile/generated/translations.g.dart';
 import 'package:immich_mobile/presentation/actions/action.dart';
+import 'package:immich_mobile/presentation/widgets/device_removal.dart';
 import 'package:immich_mobile/providers/infrastructure/asset.provider.dart';
 import 'package:immich_mobile/providers/infrastructure/toast.provider.dart';
 import 'package:immich_mobile/services/toast.service.dart';
@@ -74,25 +75,25 @@ class LockAction extends AssetActionBuilder {
     final assetService = ref.read(assetServiceProvider);
     final toastService = ref.read(toastServiceProvider);
     final clearSelection = ref.read(clearSelectionProvider(source));
+    // (read now: once locked, the assets leave the selection, and this action is gone with them)
+    final removal = DeviceRemoval.of(context, ref);
+    final t = context.t;
 
     try {
       await assetService.update(assetIds, visibility: .some(shouldLock ? .locked : .timeline));
       var keptCount = 0;
       if (localIds.isNotEmpty) {
         // A locked asset still sits in the device gallery, so offer to remove the local copy.
-        keptCount = localIds.length - await assetService.deleteLocal(localIds, trash: false);
+        keptCount = localIds.length - await removal.removeLocalAssets(localIds, permanently: true);
         if (keptCount != 0) {
           _log.warning('Only deleted ${localIds.length - keptCount} of ${localIds.length} local copies');
         }
       }
-      if (!context.mounted) {
-        return;
-      }
       final message = shouldLock
           ? keptCount > 0
-                ? context.t.move_to_lock_folder_partial_prompt(count: assetIds.length)
-                : context.t.move_to_lock_folder_action_prompt(count: assetIds.length)
-          : context.t.remove_from_lock_folder_action_prompt(count: assetIds.length);
+                ? t.move_to_lock_folder_partial_prompt(count: assetIds.length)
+                : t.move_to_lock_folder_action_prompt(count: assetIds.length)
+          : t.remove_from_lock_folder_action_prompt(count: assetIds.length);
       // Unlocking is a sensitive action and requires an elevated session
       final toast = shouldLock
           ? null

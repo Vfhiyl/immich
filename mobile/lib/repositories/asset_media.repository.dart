@@ -37,21 +37,20 @@ class AssetMediaRepository {
 
   const AssetMediaRepository(this._nativeSyncApi, this._storageRepository);
 
-  Future<bool> _androidSupportsTrash() async {
-    if (Platform.isAndroid) {
-      final DeviceInfoPlugin deviceInfo = DeviceInfoPlugin();
-      final AndroidDeviceInfo androidInfo = await deviceInfo.androidInfo;
-      final int sdkVersion = androidInfo.version.sdkInt;
-      return sdkVersion >= 31;
+  Future<int?> _androidSdkVersion() async {
+    if (!Platform.isAndroid) {
+      return null;
     }
-    return false;
+    final AndroidDeviceInfo androidInfo = await DeviceInfoPlugin().androidInfo;
+    return androidInfo.version.sdkInt;
   }
 
+  /// Removes the device's assets [ids] (to its trash when [trash] and Android 12 or later has one), returning those
+  /// removed. On Android 11 and later with one request of the system, asked at once
   Future<List<String>> deleteAll(List<String> ids, {bool trash = true}) async {
-    if (trash && CurrentPlatform.isAndroid && await _androidSupportsTrash()) {
-      return PhotoManager.editor.android.moveToTrash(
-        ids.map((e) => AssetEntity(id: e, width: 1, height: 1, typeInt: 0)).toList(),
-      );
+    final sdkVersion = await _androidSdkVersion();
+    if (sdkVersion != null && sdkVersion >= 30) {
+      return _nativeSyncApi.removeFromDevice(ids, trash && sdkVersion >= 31);
     }
     return PhotoManager.editor.deleteWithIds(ids);
   }

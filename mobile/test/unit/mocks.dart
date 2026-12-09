@@ -116,6 +116,8 @@ class RepositoryMocks {
     when(permission.getStatus).thenAnswer((_) async => DevicePermissionStatus.denied);
     when(permission.request).thenAnswer((_) async => DevicePermissionStatus.denied);
     when(permission.getAndroidSdkVersion).thenAnswer((_) async => 34);
+    when(permission.hasManageMediaPermission).thenAnswer((_) async => false);
+    when(permission.requestManageMediaPermission).thenAnswer((_) async => false);
   }
 }
 
@@ -391,7 +393,12 @@ extension type const RemoteAlbumServiceStub(MockRemoteAlbumService service) impl
 
 extension type const CleanupServiceStub(MockCleanupService service) implements Stub<MockCleanupService> {
   Future<int> Function() get deleteLocalAssets =>
-      () => service.deleteLocalAssets(any());
+      () => service.deleteLocalAssets(
+        any(),
+        permanently: any(named: 'permanently'),
+        batchSize: any(named: 'batchSize'),
+        onProgress: any(named: 'onProgress'),
+      );
 }
 
 extension type const NativeSyncApiStub(MockNativeSyncApi api) implements Stub<MockNativeSyncApi> {
@@ -441,6 +448,12 @@ extension type const PermissionRepositoryStub(MockPermissionRepository repo) imp
 
   Future<int> Function() get getAndroidSdkVersion =>
       () => repo.getAndroidSdkVersion();
+
+  Future<bool> Function() get hasManageMediaPermission =>
+      () => repo.hasManageMediaPermission();
+
+  Future<bool> Function() get requestManageMediaPermission =>
+      () => repo.requestManageMediaPermission();
 }
 
 extension type const TagApiRepositoryStub(MockTagApiRepository repo) implements Stub<MockTagApiRepository> {

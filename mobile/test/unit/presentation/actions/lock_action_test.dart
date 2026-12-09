@@ -90,7 +90,14 @@ void main() {
       await pumpLock(tester, {merged, remoteOnly});
       await respondToDialog(tester, confirm: true);
 
-      verify(() => assetService.deleteLocal(['local-1'], trash: false)).called(1);
+      verify(
+        () => context.service.cleanup.service.deleteLocalAssets(
+          ['local-1'],
+          permanently: true,
+          batchSize: any(named: 'batchSize'),
+          onProgress: any(named: 'onProgress'),
+        ),
+      ).called(1);
     });
 
     testWidgets('does nothing when the warning is cancelled', (tester) async {
@@ -100,7 +107,7 @@ void main() {
       await respondToDialog(tester, confirm: false);
 
       verifyNever(() => assetService.update(any(), visibility: any(named: 'visibility')));
-      verifyNever(() => assetService.deleteLocal(any(), trash: any(named: 'trash')));
+      verifyNever(context.service.cleanup.deleteLocalAssets);
     });
 
     testWidgets('locks remote-only assets without a warning', (tester) async {
@@ -121,7 +128,7 @@ void main() {
 
       await pumpLock(tester, {merged});
 
-      verifyNever(() => assetService.deleteLocal(any()));
+      verifyNever(context.service.cleanup.deleteLocalAssets);
     });
 
     testWidgets('offers an undo that locks the unlocked assets again', (tester) async {

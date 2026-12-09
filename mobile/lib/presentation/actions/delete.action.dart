@@ -2,16 +2,13 @@ import 'package:flutter/material.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:immich_mobile/constants/enums.dart';
 import 'package:immich_mobile/domain/models/asset/base_asset.model.dart';
-import 'package:immich_mobile/extensions/platform_extensions.dart';
 import 'package:immich_mobile/generated/translations.g.dart';
 import 'package:immich_mobile/presentation/actions/action.dart';
+import 'package:immich_mobile/presentation/widgets/device_removal.dart';
 import 'package:immich_mobile/providers/infrastructure/asset.provider.dart';
-import 'package:immich_mobile/providers/infrastructure/store.provider.dart';
 import 'package:immich_mobile/providers/infrastructure/toast.provider.dart';
 import 'package:immich_mobile/providers/server_info.provider.dart';
 import 'package:immich_mobile/providers/user.provider.dart';
-import 'package:immich_mobile/repositories/permission.repository.dart';
-import 'package:immich_mobile/services/cleanup.service.dart';
 import 'package:immich_mobile/services/toast.service.dart';
 import 'package:immich_mobile/utils/error_handler.dart';
 import 'package:immich_mobile/widgets/common/confirm_dialog.dart';
@@ -71,6 +68,7 @@ class DeleteAction extends AssetActionBuilder {
     }
 
     final (:localIds, :remoteIds, :trash, :isLocalOnly) = state;
+    final removal = DeviceRemoval.of(context, ref);
     final assetService = ref.read(assetServiceProvider);
     final toastService = ref.read(toastServiceProvider);
     final clearSelection = ref.read(clearSelectionProvider(source));
@@ -80,12 +78,12 @@ class DeleteAction extends AssetActionBuilder {
       // Only trashing is reversible; a permanent delete and a device cleanup are not.
       ToastOption? undo;
       if (remoteIds.isEmpty) {
-        message = await _removeLocalAssets(context, ref, localIds, isLocalOnly: isLocalOnly);
+        message = await _removeLocalAssets(context, removal, localIds, isLocalOnly: isLocalOnly);
       } else if (trash) {
-        message = await _moveToTrash(context, ref, remoteIds, localIds, isLocalOnly: isLocalOnly);
+        message = await _moveToTrash(context, ref, removal, remoteIds, localIds, isLocalOnly: isLocalOnly);
         undo = .new(onUndo: () => assetService.restoreTrash(remoteIds));
       } else {
-        message = await _deletePermanently(context, ref, remoteIds, localIds);
+        message = await _deletePermanently(context, ref, removal, remoteIds, localIds);
       }
 
       if (message == null) {
@@ -101,21 +99,24 @@ class DeleteAction extends AssetActionBuilder {
 
   Future<String?> _removeLocalAssets(
     BuildContext context,
-    WidgetRef ref,
+    DeviceRemoval removal,
     List<String> localIds, {
     required bool isLocalOnly,
   }) async {
-    final count = await _cleanupLocalAssets(context, ref, localIds, isLocalOnly: isLocalOnly);
-    if (count <= 0 || !context.mounted) {
+    // (read now: once removed, the assets are no longer selected, and this action is gone with them)
+    final t = context.t;
+    final count = await _cleanupLocalAssets(removal, localIds, isLocalOnly: isLocalOnly);
+    if (count <= 0) {
       return null;
     }
 
-    return context.t.cleanup_deleted_assets(count: count);
+    return t.cleanup_deleted_assets(count: count);
   }
 
   Future<String?> _moveToTrash(
     BuildContext context,
     WidgetRef ref,
+    DeviceRemoval removal,
     List<String> remoteIds,
     List<String> localIds, {
     required bool isLocalOnly,
@@ -123,7 +124,7 @@ class DeleteAction extends AssetActionBuilder {
     final assetService = ref.read(assetServiceProvider);
     final message = context.t.trash_action_prompt(count: remoteIds.length);
     if (localIds.isNotEmpty) {
-      final count = await _cleanupLocalAssets(context, ref, localIds, isLocalOnly: isLocalOnly);
+      final count = await _cleanupLocalAssets(removal, localIds, isLocalOnly: isLocalOnly);
       if (count <= 0) {
         return null;
       }
@@ -136,6 +137,7 @@ class DeleteAction extends AssetActionBuilder {
   Future<String?> _deletePermanently(
     BuildContext context,
     WidgetRef ref,
+    DeviceRemoval removal,
     List<String> remoteIds,
     List<String> localIds,
   ) async {
@@ -155,8 +157,9 @@ class DeleteAction extends AssetActionBuilder {
     final message = context.t.delete_permanently_action_prompt(count: remoteIds.length);
     // Server first, so a failed request will not remove the local copy
     await assetService.delete(remoteIds);
-    if (localIds.isNotEmpty && context.mounted) {
-      await _cleanupLocalAssets(context, ref, localIds, requestCustomPrompt: false);
+    // (the assets leave the selection with the server's change: this action may be gone by now)
+    if (localIds.isNotEmpty) {
+      await _cleanupLocalAssets(removal, localIds, requestCustomPrompt: false);
     }
 
     return message;
@@ -194,14 +197,17 @@ class CleanupLocalAction extends AssetActionBuilder {
 
     final toastService = ref.read(toastServiceProvider);
     final clearSelection = ref.read(clearSelectionProvider(source));
+    // (read now: once removed, the assets are no longer selected, and this action is gone with them)
+    final t = context.t;
+    final removal = DeviceRemoval.of(context, ref);
 
     try {
-      final count = await _cleanupLocalAssets(context, ref, assetIds);
-      if (count <= 0 || !context.mounted) {
+      final count = await _cleanupLocalAssets(removal, assetIds);
+      if (count <= 0) {
         return;
       }
 
-      toastService.success(context.t.cleanup_deleted_assets(count: count));
+      toastService.success(t.cleanup_deleted_assets(count: count));
       clearSelection();
     } catch (error, stack) {
       handleError(error, stack: stack, description: "Failed to remove the device copies");
@@ -211,62 +217,39 @@ class CleanupLocalAction extends AssetActionBuilder {
 
 /// Removes the device copies of [assetIds], returning how many were deleted.
 Future<int> _cleanupLocalAssets(
-  BuildContext context,
-  WidgetRef ref,
+  DeviceRemoval removal,
   List<String> assetIds, {
   bool requestCustomPrompt = true,
   bool isLocalOnly = false,
-}) async {
-  if (assetIds.isEmpty) {
-    return 0;
-  }
-
-  final cleanupService = ref.read(cleanupServiceProvider);
-  if (!await _allowsDeletion(context, ref, requestCustomPrompt: requestCustomPrompt, isLocalOnly: isLocalOnly)) {
-    return 0;
-  }
-
-  return cleanupService.deleteLocalAssets(assetIds);
+}) {
+  return removal.removeLocalAssets(
+    assetIds,
+    confirm: requestCustomPrompt ? (context, plan) => _allowsDeletion(context, plan, isLocalOnly: isLocalOnly) : null,
+  );
 }
 
-/// iOS always shows a prompt and adds to on device trash
-/// Android varies by API version:
-///   < 30: Does not prompt by default. Immediately deletes. We provide a prompt to notify the user
-///   30: Prompts by default. Immediately deletes
-///   > 30: When `MANAGE_MEDIA` is present, does not prompt by default. When `MANAGE_MEDIA` is not present, does prompt
-///         by default. Either way adds to trash. We provide a prompt to notify the user in the `MANAGE_MEDIA` case
-Future<bool> _allowsDeletion(
-  BuildContext context,
-  WidgetRef ref, {
-  required bool requestCustomPrompt,
-  required bool isLocalOnly,
-}) async {
-  if (!requestCustomPrompt || !CurrentPlatform.isAndroid) {
+/// The app asks the user to allow the removal when the system does not ([DeviceRemovalPlan.systemConfirms]):
+///   Android 10 and earlier: the app deletes them itself (legacy storage), for good
+///   Android 12 and later, when Immich may manage media: the system moves them to its trash without asking
+/// iOS, Android 11, and Android 12 and later otherwise: the system asks
+Future<bool> _allowsDeletion(BuildContext context, DeviceRemovalPlan plan, {required bool isLocalOnly}) async {
+  if (plan.systemConfirms) {
     return true;
   }
 
-  final manageMedia = ref.read(storeServiceProvider).get(.manageLocalMediaAndroid, false);
-  final versionRequiresPrompt = await ref.read(permissionRepositoryProvider).getAndroidSdkVersion() < 30;
-  if (!context.mounted) {
-    return false;
-  }
-
-  final ConfirmDialog dialog;
-  if (versionRequiresPrompt) {
-    dialog = ConfirmDialog(
-      title: context.t.delete_dialog_title,
-      content: isLocalOnly ? context.t.delete_dialog_alert_local_non_backed_up : context.t.delete_dialog_alert_local,
-      ok: isLocalOnly ? context.t.delete_local_dialog_ok_force : context.t.delete_permanently,
-    );
-  } else if (manageMedia) {
-    dialog = ConfirmDialog(
-      title: context.t.move_to_device_trash,
-      content: context.t.free_up_space_description,
-      ok: context.t.ok,
-    );
-  } else {
-    return true;
-  }
+  final dialog = plan.noTrash
+      ? ConfirmDialog(
+          title: context.t.delete_dialog_title,
+          content: isLocalOnly
+              ? context.t.delete_dialog_alert_local_non_backed_up
+              : context.t.delete_dialog_alert_local,
+          ok: isLocalOnly ? context.t.delete_local_dialog_ok_force : context.t.delete_permanently,
+        )
+      : ConfirmDialog(
+          title: context.t.move_to_device_trash,
+          content: context.t.free_up_space_description,
+          ok: context.t.ok,
+        );
 
   final confirmed = await showDialog<bool>(context: context, builder: (_) => dialog);
   return confirmed == true;
