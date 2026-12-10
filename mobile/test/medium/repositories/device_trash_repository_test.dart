@@ -33,7 +33,15 @@ void main() {
   });
 
   void deviceTrash(List<String> ids) => when(api.getDeviceTrash).thenAnswer(
-    (_) async => [for (final id in ids) DeviceTrashItem(asset: _trashed(id), expiresAt: 1797696000, size: 5596)],
+    (_) async => [
+      for (final id in ids)
+        DeviceTrashItem(
+          asset: _trashed(id),
+          expiresAt: 1797696000,
+          size: 5596,
+          uri: 'content://media/external/images/media/$id',
+        ),
+    ],
   );
 
   Future<void> removeRow(String id) => (ctx.db.delete(ctx.db.localAssetEntity)..where((row) => row.id.equals(id))).go();
@@ -51,6 +59,7 @@ void main() {
     final first = entries.first;
     expect(first.expiresAt, DateTime.fromMillisecondsSinceEpoch(1797696000 * 1000, isUtc: true));
     expect(first.size, 5596);
+    expect(first.uri, 'content://media/external/images/media/7');
     expect(first.asset.createdAt, DateTime.fromMillisecondsSinceEpoch(1795104000 * 1000, isUtc: true));
   });
 

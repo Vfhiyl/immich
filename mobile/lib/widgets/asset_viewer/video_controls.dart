@@ -91,6 +91,8 @@ class _VideoControlsState extends ConsumerState<VideoControls> {
         ? cast.castState == CastState.playing
         : videoStatus == VideoPlaybackStatus.playing || videoStatus == VideoPlaybackStatus.buffering;
     final isFinished = !isCasting && videoStatus == VideoPlaybackStatus.completed;
+    // (nothing to play)
+    final isFailed = !isCasting && videoStatus == VideoPlaybackStatus.failed;
 
     ref.listen(assetViewerProvider.select((v) => v.showingControls), (prev, showing) {
       if (showing && prev != showing) {
@@ -116,11 +118,11 @@ class _VideoControlsState extends ConsumerState<VideoControls> {
                 icon: isFinished
                     ? const Icon(Icons.replay, color: Colors.white, shadows: VideoControls._controlShadows)
                     : AnimatedPlayPause(
-                        color: Colors.white,
+                        color: isFailed ? Colors.white38 : Colors.white,
                         playing: isPlaying,
                         shadows: VideoControls._controlShadows,
                       ),
-                onPressed: () => _toggle(isCasting),
+                onPressed: isFailed ? null : () => _toggle(isCasting),
               ),
               const Spacer(),
               IgnorePointer(

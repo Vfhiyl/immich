@@ -27,17 +27,11 @@ List<TrashItem> trashItems(
   required String userId,
   required List<DeviceTrashEntry> deviceTrash,
 }) {
-  final deviceIds = {for (final entry in deviceTrash) entry.asset.id};
-  final deviceIdByChecksum = {for (final entry in deviceTrash) ?entry.asset.checksum: entry.asset.id};
+  final index = DeviceTrashIndex(deviceTrash);
   final items = <TrashItem>[];
   for (final asset in assets) {
     final remoteId = asset is RemoteAsset && asset.isTrashed && asset.ownerId == userId ? asset.id : null;
-    final localId = asset.localId;
-    final deviceId = localId != null && deviceIds.contains(localId)
-        ? localId
-        : remoteId != null
-        ? deviceIdByChecksum[asset.checksum]
-        : null;
+    final deviceId = index.copyOf(asset, byChecksum: remoteId != null)?.asset.id;
     if (remoteId != null || deviceId != null) {
       items.add((remoteId: remoteId, deviceId: deviceId));
     }

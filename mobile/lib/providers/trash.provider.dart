@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:math' as math;
 
+import 'package:flutter/foundation.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:immich_mobile/domain/models/asset/base_asset.model.dart';
 import 'package:immich_mobile/domain/models/timeline.model.dart';
@@ -103,6 +104,46 @@ List<BaseAsset> mergeTrash(List<BaseAsset> server, List<DeviceTrashEntry> device
   }
   merged.sort((a, b) => b.createdAt.compareTo(a.createdAt));
   return merged;
+}
+
+/// The copies in the device's trash ([entries]) of what the trash as one shows
+class DeviceTrashIndex {
+  DeviceTrashIndex(Iterable<DeviceTrashEntry> entries)
+    : _byId = {for (final entry in entries) entry.asset.id: entry},
+      _byChecksum = {for (final entry in entries) ?entry.asset.checksum: entry};
+
+  final Map<String, DeviceTrashEntry> _byId;
+  final Map<String, DeviceTrashEntry> _byChecksum;
+
+  /// The copy of [asset] in the device's trash: its local one, or (for a server's asset, [byChecksum]) the one of the
+  /// same checksum, as the viewer reloads what it shows from the database, which knows nothing of the device's trash
+  DeviceTrashEntry? copyOf(BaseAsset asset, {bool byChecksum = true}) {
+    final local = _byId[asset.localId];
+    if (local != null || !byChecksum || asset is! RemoteAsset) {
+      return local;
+    }
+    return _byChecksum[asset.checksum];
+  }
+}
+
+/// The content URI to play [asset] from (a video, or a motion photo's video) when the trash shows it ([origin]) and
+/// it has a copy in the device's trash ([entries]): only the app that trashed it can open its file by path, and the
+/// media library does not list it. Played from there also when the server has a copy, as are the device's videos
+/// (unless the device's copy is not known as the motion photo it is). Null elsewhere, and on iOS
+String? deviceTrashPlaybackUri(
+  BaseAsset asset, {
+  required TimelineOrigin origin,
+  required List<DeviceTrashEntry>? entries,
+  @visibleForTesting bool? android,
+}) {
+  if (!(android ?? CurrentPlatform.isAndroid) || origin != TimelineOrigin.trash || entries == null) {
+    return null;
+  }
+  final copy = DeviceTrashIndex(entries).copyOf(asset);
+  if (copy == null || (asset.isMotionPhoto && !copy.asset.isMotionPhoto)) {
+    return null;
+  }
+  return copy.uri;
 }
 
 /// The buckets of [assets] (most recently taken first): one per day or month they were taken on (as the device

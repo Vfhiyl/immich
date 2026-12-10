@@ -32,8 +32,6 @@ class MediaTrashDelegate(
   companion object {
     /** Ids in one query of the media: well within SQLite's bound on the arguments of a statement */
     private const val QUERY_CHUNK = 500
-
-    private val TRASHED_NAME = Regex("^\\.trashed-\\d+-(.+)$")
   }
 
   private fun hasManageMediaPermission(): Boolean {
@@ -165,74 +163,6 @@ class MediaTrashDelegate(
       callback(Result.failure(FlutterError("CHANGE_ERROR", "Error creating or starting the request", e.toString())))
     }
   }
-
-  /**
-   * The photos and videos in the device's trash, whichever app trashed them: read from the media alone (the files of
-   * others' items in the trash cannot be opened by path)
-   */
-  @RequiresApi(Build.VERSION_CODES.R)
-  fun trashedMedia(): List<DeviceTrashItem> {
-    val projection = arrayOf(
-      MediaStore.Files.FileColumns._ID,
-      MediaStore.MediaColumns.DISPLAY_NAME,
-      MediaStore.Files.FileColumns.MEDIA_TYPE,
-      MediaStore.MediaColumns.DATE_TAKEN,
-      MediaStore.MediaColumns.DATE_ADDED,
-      MediaStore.MediaColumns.DATE_MODIFIED,
-      MediaStore.MediaColumns.WIDTH,
-      MediaStore.MediaColumns.HEIGHT,
-      MediaStore.MediaColumns.DURATION,
-      MediaStore.MediaColumns.ORIENTATION,
-      MediaStore.MediaColumns.DATE_EXPIRES,
-      MediaStore.MediaColumns.SIZE,
-    )
-    val args = Bundle().apply {
-      putString(ContentResolver.QUERY_ARG_SQL_SELECTION, "${MediaStore.Files.FileColumns.MEDIA_TYPE} IN (?, ?)")
-      putStringArray(
-        ContentResolver.QUERY_ARG_SQL_SELECTION_ARGS,
-        arrayOf(
-          MediaStore.Files.FileColumns.MEDIA_TYPE_IMAGE.toString(),
-          MediaStore.Files.FileColumns.MEDIA_TYPE_VIDEO.toString(),
-        ),
-      )
-      putInt(MediaStore.QUERY_ARG_MATCH_TRASHED, MediaStore.MATCH_ONLY)
-    }
-    val items = mutableListOf<DeviceTrashItem>()
-    val filesUri = MediaStore.Files.getContentUri(MediaStore.VOLUME_EXTERNAL)
-    ctx.contentResolver.query(filesUri, projection, args, null)?.use { c ->
-      while (c.moveToNext()) {
-        val isVideo = c.getInt(2) == MediaStore.Files.FileColumns.MEDIA_TYPE_VIDEO
-        val taken = c.getLong(3).takeIf { it > 0 }?.div(1000)
-        val added = c.getLong(4)
-        val modified = c.getLong(5)
-        // as the sync of the device's assets dates them
-        val createdAt = taken ?: if (modified <= 0) added else minOf(modified, added)
-        items.add(
-          DeviceTrashItem(
-            asset = PlatformAsset(
-              id = c.getLong(0).toString(),
-              name = originalName(c.getString(1) ?: ""),
-              type = if (isVideo) 2L else 1L,
-              createdAt = createdAt,
-              updatedAt = modified,
-              width = c.getLong(6),
-              height = c.getLong(7),
-              durationMs = if (isVideo) c.getLong(8) else 0L,
-              orientation = c.getLong(9),
-              isFavorite = false,
-              playbackStyle = if (isVideo) PlatformAssetPlaybackStyle.VIDEO else PlatformAssetPlaybackStyle.IMAGE,
-            ),
-            expiresAt = c.getLong(10),
-            size = c.getLong(11),
-          )
-        )
-      }
-    }
-    return items
-  }
-
-  /** The name of an item before the system trashed it: its file is renamed to `.trashed-<expiry>-<name>` */
-  private fun originalName(name: String): String = TRASHED_NAME.matchEntire(name)?.groupValues?.get(1) ?: name
 
   /** The content URIs of the media [ids] still on the device (also those in its trash) */
   @RequiresApi(Build.VERSION_CODES.R)

@@ -10,9 +10,10 @@ import 'package:immich_mobile/providers/infrastructure/db.provider.dart';
 import 'package:immich_mobile/providers/infrastructure/platform.provider.dart';
 
 /// A photo or video in the device's trash: [expiresAt], when the system deletes it for good; [size], the bytes it
-/// still takes. Its asset has the checksum Immich knew before it went to the trash (else none: its file cannot be read
-/// there by path to hash it)
-typedef DeviceTrashEntry = ({LocalAsset asset, DateTime expiresAt, int size});
+/// still takes; [uri], its content URI, to open it by (only the app that trashed it can open its file by path). Its
+/// asset has the checksum Immich knew before it went to the trash (else none: its file cannot be read there by path to
+/// hash it)
+typedef DeviceTrashEntry = ({LocalAsset asset, DateTime expiresAt, int size, String uri});
 
 final deviceTrashRepositoryProvider = Provider(
   (ref) => DeviceTrashRepository(ref.watch(nativeSyncApiProvider), ref.watch(driftProvider)),
@@ -44,6 +45,7 @@ class DeviceTrashRepository {
           asset: item.asset.toLocalAsset().copyWith(checksum: checksums[item.asset.id]),
           expiresAt: DateTime.fromMillisecondsSinceEpoch(item.expiresAt * 1000, isUtc: true),
           size: item.size,
+          uri: item.uri,
         ),
     ];
   }

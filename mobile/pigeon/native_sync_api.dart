@@ -65,7 +65,11 @@ class DeviceTrashItem {
   /// Bytes it takes on the device
   final int size;
 
-  const DeviceTrashItem({required this.asset, required this.expiresAt, required this.size});
+  /// Its content URI, to open it by: the file of an item in the trash can be opened by path by the app that trashed it
+  /// only
+  final String uri;
+
+  const DeviceTrashItem({required this.asset, required this.expiresAt, required this.size, required this.uri});
 }
 
 class PlatformAlbum {

@@ -6,7 +6,9 @@ import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:immich_mobile/domain/models/asset/base_asset.model.dart';
 import 'package:immich_mobile/domain/models/store.model.dart';
 import 'package:immich_mobile/entities/store.entity.dart';
+import 'package:immich_mobile/extensions/build_context_extensions.dart';
 import 'package:immich_mobile/extensions/platform_extensions.dart';
+import 'package:immich_mobile/generated/translations.g.dart';
 import 'package:immich_mobile/providers/asset_viewer/asset_viewer.provider.dart';
 import 'package:immich_mobile/providers/asset_viewer/is_motion_video_playing.provider.dart';
 import 'package:immich_mobile/providers/asset_viewer/video_player_provider.dart';
@@ -14,6 +16,8 @@ import 'package:immich_mobile/providers/cast.provider.dart';
 import 'package:immich_mobile/providers/infrastructure/asset.provider.dart';
 import 'package:immich_mobile/providers/infrastructure/settings.provider.dart';
 import 'package:immich_mobile/providers/infrastructure/storage.provider.dart';
+import 'package:immich_mobile/providers/infrastructure/timeline.provider.dart';
+import 'package:immich_mobile/providers/trash.provider.dart';
 import 'package:immich_mobile/services/api.service.dart';
 import 'package:logging/logging.dart';
 import 'package:native_video_player/native_video_player.dart';
@@ -117,6 +121,11 @@ class NativeVideoViewerState extends ConsumerState<NativeVideoViewer> with Widge
 
     try {
       final storageRepository = ref.read(storageRepositoryProvider);
+      final trashCopy = _deviceTrashCopy(widget.asset);
+      if (trashCopy != null) {
+        return await VideoSource.init(path: trashCopy, type: VideoSourceType.file);
+      }
+
       final localFilePath = widget.localFilePath;
       if (localFilePath != null) {
         final file = File(localFilePath);
@@ -179,6 +188,18 @@ class NativeVideoViewerState extends ConsumerState<NativeVideoViewer> with Widge
       _log.severe('Error creating video source for asset ${videoAsset.name}: $error');
       return null;
     }
+  }
+
+  /// The content URI of [asset]'s copy in the device's trash, as the trash shows it ([deviceTrashPlaybackUri])
+  String? _deviceTrashCopy(BaseAsset asset) {
+    if (!CurrentPlatform.isAndroid) {
+      return null;
+    }
+    return deviceTrashPlaybackUri(
+      asset,
+      origin: ref.read(timelineServiceProvider).origin,
+      entries: ref.read(deviceTrashProvider).valueOrNull,
+    );
   }
 
   Future<LocalAsset?> _localPlaybackAsset(BaseAsset baseAsset) async {
@@ -270,7 +291,15 @@ class NativeVideoViewerState extends ConsumerState<NativeVideoViewer> with Widge
     _notifier.onNativeStatusChanged();
   }
 
+  void _onError() {
+    if (!mounted) {
+      return;
+    }
+    _notifier.fail('Error playing ${widget.asset.name}: ${_controller?.onError.value}');
+  }
+
   void _removeListeners() {
+    _controller?.onError.removeListener(_onError);
     _controller?.onPlaybackPositionChanged.removeListener(_onPlaybackPositionChanged);
     _controller?.onPlaybackStatusChanged.removeListener(_onPlaybackStatusChanged);
     _controller?.onPlaybackReady.removeListener(_onPlaybackReady);
@@ -284,7 +313,11 @@ class NativeVideoViewerState extends ConsumerState<NativeVideoViewer> with Widge
     }
 
     final source = await videoSource;
-    if (source == null || !mounted) {
+    if (!mounted) {
+      return;
+    }
+    if (source == null) {
+      _notifier.fail('No source to play ${widget.asset.name} from');
       return;
     }
 
@@ -308,6 +341,7 @@ class NativeVideoViewerState extends ConsumerState<NativeVideoViewer> with Widge
     nc.onPlaybackStatusChanged.addListener(_onPlaybackStatusChanged);
     nc.onPlaybackReady.addListener(_onPlaybackReady);
     nc.onPlaybackEnded.addListener(_onPlaybackEnded);
+    nc.onError.addListener(_onError);
 
     _controller = nc;
 
@@ -342,8 +376,40 @@ class NativeVideoViewerState extends ConsumerState<NativeVideoViewer> with Widge
                 child: const CircularProgressIndicator(),
               ),
             ),
+            // (a motion photo is still its photo)
+            if (status == VideoPlaybackStatus.failed && !widget.asset.isMotionPhoto)
+              const Center(child: _PlaybackFailed()),
           ],
         ],
+      ),
+    );
+  }
+}
+
+/// Tells that the video cannot be played, over its thumbnail
+class _PlaybackFailed extends StatelessWidget {
+  const _PlaybackFailed();
+
+  static const _shadows = [Shadow(color: Colors.black87, blurRadius: 6, offset: Offset(0, 1))];
+
+  @override
+  Widget build(BuildContext context) {
+    return DecoratedBox(
+      decoration: BoxDecoration(color: Colors.black54, borderRadius: BorderRadius.circular(16)),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          spacing: 8,
+          children: [
+            const Icon(Icons.error_outline_rounded, color: Colors.white, size: 40, shadows: _shadows),
+            Text(
+              context.t.video_playback_failed,
+              textAlign: TextAlign.center,
+              style: context.textTheme.bodyLarge?.copyWith(color: Colors.white, shadows: _shadows),
+            ),
+          ],
+        ),
       ),
     );
   }

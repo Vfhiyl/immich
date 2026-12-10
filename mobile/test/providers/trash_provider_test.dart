@@ -31,7 +31,12 @@ RemoteAsset _remote(String id, DateTime createdAt, {String? checksum, String? lo
       isEdited: false,
     );
 
-DeviceTrashEntry _entry(LocalAsset asset) => (asset: asset, expiresAt: DateTime(2026, 12, 30), size: 1000);
+DeviceTrashEntry _entry(LocalAsset asset) => (
+  asset: asset,
+  expiresAt: DateTime(2026, 12, 30),
+  size: 1000,
+  uri: 'content://media/external/images/media/${asset.id}',
+);
 
 void main() {
   group('trashBuckets', () {
@@ -131,6 +136,38 @@ void main() {
       );
 
       expect(items, [(remoteId: 'r1', deviceId: '7')]);
+    });
+  });
+
+  group('deviceTrashPlaybackUri', () {
+    final copy = _entry(_local('7', DateTime(2026), checksum: 'same'));
+    String? uriOf(BaseAsset asset, {TimelineOrigin origin = TimelineOrigin.trash, bool android = true}) =>
+        deviceTrashPlaybackUri(asset, origin: origin, entries: [copy], android: android);
+
+    test('plays an item of the trash from its copy in the device\'s trash, by id or (reloaded) by checksum', () {
+      expect(uriOf(_local('7', DateTime(2026))), copy.uri);
+      expect(uriOf(_remote('r1', DateTime(2026), localId: '7')), copy.uri);
+      expect(uriOf(_remote('r1', DateTime(2026), checksum: 'same')), copy.uri);
+      expect(uriOf(_remote('r2', DateTime(2026))), isNull);
+    });
+
+    test('only in the trash, and on Android', () {
+      expect(uriOf(_local('7', DateTime(2026)), origin: TimelineOrigin.main), isNull);
+      expect(uriOf(_local('7', DateTime(2026)), android: false), isNull);
+      expect(
+        deviceTrashPlaybackUri(_local('7', DateTime(2026)), origin: TimelineOrigin.trash, entries: null, android: true),
+        isNull,
+      );
+    });
+
+    test('not for a motion photo whose device copy is not known as one (the server\'s plays)', () {
+      final motion = _remote(
+        'r1',
+        DateTime(2026),
+        checksum: 'same',
+      ).copyWith(type: AssetType.image, livePhotoVideoId: 'video');
+      expect(motion.isMotionPhoto, isTrue);
+      expect(uriOf(motion), isNull);
     });
   });
 

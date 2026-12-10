@@ -1,6 +1,7 @@
 package app.alextran.immich.sync
 
 import android.annotation.SuppressLint
+import android.content.ContentResolver
 import android.content.ContentUris
 import android.content.Context
 import android.database.Cursor
@@ -10,6 +11,7 @@ import android.os.ext.SdkExtensions
 import android.provider.MediaStore
 import android.util.Base64
 import android.util.Log
+import androidx.annotation.RequiresApi
 import androidx.core.database.getStringOrNull
 import app.alextran.immich.core.ImmichPlugin
 import com.bumptech.glide.Glide
@@ -104,6 +106,8 @@ open class NativeSyncApiImplBase(context: Context) : ImmichPlugin(), ActivityAwa
     }.toTypedArray()
 
     const val HASH_BUFFER_SIZE = 2 * 1024 * 1024
+
+    private val TRASHED_NAME = Regex("^\\.trashed-\\d+-(.+)$")
 
     // _special_format: added in API level 37, also in S Extensions 21+
     // https://developer.android.com/reference/android/provider/MediaStore.Files.FileColumns#SPECIAL_FORMAT
@@ -552,7 +556,87 @@ open class NativeSyncApiImplBase(context: Context) : ImmichPlugin(), ActivityAwa
   }
 
   fun getDeviceTrash(): List<DeviceTrashItem> =
-    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) emptyList() else mediaTrashDelegate.trashedMedia()
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) emptyList() else trashedMedia()
+
+  /**
+   * The photos and videos in the device's trash, whichever app trashed them, as the sync reads those still in the
+   * timeline ([getAssets]: the same dates, sizes and playback styles), but from the media alone: the files of others'
+   * items in the trash cannot be opened by path, only by their content URIs
+   */
+  @RequiresApi(Build.VERSION_CODES.R)
+  private fun trashedMedia(): List<DeviceTrashItem> {
+    val projection = ASSET_PROJECTION + arrayOf(MediaStore.MediaColumns.DATE_EXPIRES, MediaStore.MediaColumns.SIZE)
+    val args = Bundle().apply {
+      putString(ContentResolver.QUERY_ARG_SQL_SELECTION, MEDIA_SELECTION)
+      putStringArray(ContentResolver.QUERY_ARG_SQL_SELECTION_ARGS, MEDIA_SELECTION_ARGS)
+      putInt(MediaStore.QUERY_ARG_MATCH_TRASHED, MediaStore.MATCH_ONLY)
+    }
+    val items = mutableListOf<DeviceTrashItem>()
+    ctx.contentResolver.query(MediaStore.Files.getContentUri(MediaStore.VOLUME_EXTERNAL), projection, args, null)
+      ?.use { c ->
+        val idColumn = c.getColumnIndexOrThrow(MediaStore.MediaColumns._ID)
+        val nameColumn = c.getColumnIndexOrThrow(MediaStore.MediaColumns.DISPLAY_NAME)
+        val dateTakenColumn = c.getColumnIndexOrThrow(MediaStore.MediaColumns.DATE_TAKEN)
+        val dateAddedColumn = c.getColumnIndexOrThrow(MediaStore.MediaColumns.DATE_ADDED)
+        val dateModifiedColumn = c.getColumnIndexOrThrow(MediaStore.MediaColumns.DATE_MODIFIED)
+        val mediaTypeColumn = c.getColumnIndexOrThrow(MediaStore.Files.FileColumns.MEDIA_TYPE)
+        val mimeTypeColumn = c.getColumnIndex(MediaStore.MediaColumns.MIME_TYPE)
+        val widthColumn = c.getColumnIndexOrThrow(MediaStore.MediaColumns.WIDTH)
+        val heightColumn = c.getColumnIndexOrThrow(MediaStore.MediaColumns.HEIGHT)
+        val durationColumn = c.getColumnIndexOrThrow(MediaStore.MediaColumns.DURATION)
+        val orientationColumn = c.getColumnIndexOrThrow(MediaStore.MediaColumns.ORIENTATION)
+        val specialFormatColumn = c.getColumnIndex(SPECIAL_FORMAT_COLUMN)
+        val xmpColumn = c.getColumnIndex(MediaStore.MediaColumns.XMP)
+        val expiresColumn = c.getColumnIndexOrThrow(MediaStore.MediaColumns.DATE_EXPIRES)
+        val sizeColumn = c.getColumnIndexOrThrow(MediaStore.MediaColumns.SIZE)
+
+        while (c.moveToNext()) {
+          val numericId = c.getLong(idColumn)
+          val rawMediaType = c.getInt(mediaTypeColumn)
+          val isVideo = rawMediaType == MediaStore.Files.FileColumns.MEDIA_TYPE_VIDEO
+          val modifiedAt = c.getLong(dateModifiedColumn)
+          val addedAt = c.getLong(dateAddedColumn)
+          val createdAt = (c.getLong(dateTakenColumn).takeIf { it > 0 }?.div(1000))
+            ?: if (modifiedAt <= 0) addedAt else minOf(modifiedAt, addedAt)
+          val orientation = c.getInt(orientationColumn)
+          val isFlipped = orientation == 90 || orientation == 270
+          val width = c.getInt(widthColumn).toLong()
+          val height = c.getInt(heightColumn).toLong()
+          val collection = if (isVideo) {
+            MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL)
+          } else {
+            MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL)
+          }
+          items.add(
+            DeviceTrashItem(
+              asset = PlatformAsset(
+                id = numericId.toString(),
+                name = originalName(c.getStringOrNull(nameColumn) ?: ""),
+                type = if (isVideo) 2L else 1L,
+                createdAt = createdAt,
+                updatedAt = modifiedAt,
+                width = if (isFlipped) height else width,
+                height = if (isFlipped) width else height,
+                durationMs = if (isVideo) c.getLong(durationColumn) else 0L,
+                orientation = 0L,
+                // (the system keeps no favorite of what is in the trash)
+                isFavorite = false,
+                playbackStyle = detectPlaybackStyle(
+                  numericId, rawMediaType, mimeTypeColumn, specialFormatColumn, xmpColumn, c
+                ),
+              ),
+              expiresAt = c.getLong(expiresColumn),
+              size = c.getLong(sizeColumn),
+              uri = ContentUris.withAppendedId(collection, numericId).toString(),
+            )
+          )
+        }
+      }
+    return items
+  }
+
+  /** The name of an item before the system trashed it: its file is renamed to `.trashed-<expiry>-<name>` */
+  private fun originalName(name: String): String = TRASHED_NAME.matchEntire(name)?.groupValues?.get(1) ?: name
 
   fun restoreFromDeviceTrash(assetIds: List<String>, callback: (Result<List<String>>) -> Unit) {
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {

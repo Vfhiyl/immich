@@ -46,6 +46,16 @@ class ViewerBottomBar extends ConsumerWidget {
     final isInTrash = ref.watch(timelineServiceProvider).origin == TimelineOrigin.trash;
     // the server's trash and the device's as one: what is in it can only be restored or deleted for good, both copies
     final isMergedTrash = isInTrash && (ref.watch(deviceTrashSupportedProvider).valueOrNull ?? false);
+    // a video with a copy in the device's trash is played from that copy, its original
+    final playsDeviceCopy =
+        isMergedTrash &&
+        asset.isVideo &&
+        deviceTrashPlaybackUri(
+              asset,
+              origin: TimelineOrigin.trash,
+              entries: ref.watch(deviceTrashProvider).valueOrNull,
+            ) !=
+            null;
 
     final originalTheme = context.themeData;
 
@@ -106,7 +116,7 @@ class ViewerBottomBar extends ConsumerWidget {
                         mainAxisSize: MainAxisSize.min,
                         children: [
                           if (asset.isImage) OcrToggleButton(asset: asset),
-                          ViewOriginalButton(asset: asset),
+                          if (!playsDeviceCopy) ViewOriginalButton(asset: asset),
                           if (asset.isVideo) VideoControls(videoPlayerName: asset.id),
                           if (!isReadonlyModeEnabled)
                             ImmichColorOverride(

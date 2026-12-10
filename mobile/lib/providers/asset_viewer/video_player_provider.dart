@@ -8,7 +8,9 @@ import 'package:wakelock_plus/wakelock_plus.dart';
 
 part 'video_player_provider.freezed.dart';
 
-enum VideoPlaybackStatus { paused, playing, buffering, completed }
+/// [failed]: the video cannot be played (its file or the server cannot be read, or the player cannot play what it
+/// read); it stays so, rather than buffering for ever
+enum VideoPlaybackStatus { paused, playing, buffering, completed, failed }
 
 @freezed
 abstract class VideoPlayerState with _$VideoPlayerState {
@@ -42,6 +44,11 @@ class VideoPlayerNotifier extends StateNotifier<VideoPlayerState> {
   Timer? _seekTimer;
   VideoPlaybackStatus? _holdStatus;
 
+  /// Whether a video is loaded (or being loaded): before that there is nothing to buffer
+  bool _loaded = false;
+
+  bool get _failed => state.status == VideoPlaybackStatus.failed;
+
   @override
   void dispose() {
     _bufferingTimer?.cancel();
@@ -57,11 +64,28 @@ class VideoPlayerNotifier extends StateNotifier<VideoPlayerState> {
   }
 
   Future<void> load(VideoSource source) async {
+    if (_controller == null) {
+      return;
+    }
+    _loaded = true;
+    if (_failed) {
+      state = state.copyWith(status: VideoPlaybackStatus.paused);
+    }
     _startBufferingTimer();
     try {
       await _controller?.loadVideoSource(source);
     } catch (e) {
-      _log.severe('Error loading video source: $e');
+      fail('Error loading video source: $e');
+    }
+  }
+
+  /// The video cannot be played ([reason]): it stops buffering, and shows so
+  void fail(String reason) {
+    _log.severe(reason);
+    _bufferingTimer?.cancel();
+    unawaited(WakelockPlus.disable());
+    if (mounted) {
+      state = state.copyWith(status: VideoPlaybackStatus.failed);
     }
   }
 
@@ -81,7 +105,7 @@ class VideoPlayerNotifier extends StateNotifier<VideoPlayerState> {
   }
 
   Future<void> play() async {
-    if (_controller == null) {
+    if (_controller == null || _failed) {
       return;
     }
 
@@ -92,7 +116,10 @@ class VideoPlayerNotifier extends StateNotifier<VideoPlayerState> {
       _log.severe('Error playing video: $e');
     }
 
-    _startBufferingTimer();
+    // (asked before the video is loaded, it plays once it is)
+    if (_loaded) {
+      _startBufferingTimer();
+    }
   }
 
   Future<void> _flushSeek() async {
@@ -131,6 +158,7 @@ class VideoPlayerNotifier extends StateNotifier<VideoPlayerState> {
         unawaited(pause());
       case VideoPlaybackStatus.completed:
         unawaited(restart());
+      case VideoPlaybackStatus.failed:
     }
   }
 
@@ -178,7 +206,7 @@ class VideoPlayerNotifier extends StateNotifier<VideoPlayerState> {
   }
 
   void onNativePlaybackReady() {
-    if (!mounted) {
+    if (!mounted || _failed) {
       return;
     }
 
@@ -208,7 +236,7 @@ class VideoPlayerNotifier extends StateNotifier<VideoPlayerState> {
   }
 
   void onNativePositionChanged() {
-    if (!mounted || (_seekTimer?.isActive ?? false)) {
+    if (!mounted || _failed || (_seekTimer?.isActive ?? false)) {
       return;
     }
 
@@ -233,7 +261,7 @@ class VideoPlayerNotifier extends StateNotifier<VideoPlayerState> {
   }
 
   void onNativeStatusChanged() {
-    if (!mounted) {
+    if (!mounted || _failed) {
       return;
     }
 
@@ -264,7 +292,7 @@ class VideoPlayerNotifier extends StateNotifier<VideoPlayerState> {
   void _startBufferingTimer() {
     _bufferingTimer?.cancel();
     _bufferingTimer = Timer(const Duration(seconds: 1), () {
-      if (mounted && state.status != VideoPlaybackStatus.completed) {
+      if (mounted && state.status != VideoPlaybackStatus.completed && !_failed) {
         state = state.copyWith(status: VideoPlaybackStatus.buffering);
       }
     });
