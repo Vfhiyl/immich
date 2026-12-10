@@ -15,15 +15,17 @@ class ActionService {
 
   const ActionService(this._assetApiRepository, this._remoteAssetRepository);
 
-  Future<int> emptyTrash(String userId) async {
+  /// Empties the trash: the server keeps offline assets in it ([offline], so does the database)
+  Future<int> emptyTrash(String userId, {Set<String> offline = const {}}) async {
     final count = await _assetApiRepository.emptyTrash();
-    await _remoteAssetRepository.emptyTrash(userId);
+    await _remoteAssetRepository.emptyTrash(userId, keep: offline);
     return count;
   }
 
-  Future<int> restoreAllTrash(String userId) async {
+  /// Restores the trash: the server leaves offline assets in it ([offline], so does the database)
+  Future<int> restoreAllTrash(String userId, {Set<String> offline = const {}}) async {
     final count = await _assetApiRepository.restoreAllTrash();
-    await _remoteAssetRepository.restoreAllTrash(userId);
+    await _remoteAssetRepository.restoreAllTrash(userId, keep: offline);
     return count;
   }
 

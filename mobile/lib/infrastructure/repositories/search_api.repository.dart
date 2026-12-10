@@ -2,12 +2,50 @@ import 'package:immich_mobile/data/server/api_repository.dart';
 import 'package:immich_mobile/domain/models/asset/base_asset.model.dart' hide AssetVisibility;
 import 'package:immich_mobile/models/search/search_filter.model.dart';
 import 'package:immich_mobile/utils/option.dart';
+import 'package:openapi/api.dart' as api show SearchFilter;
 import 'package:openapi/api.dart' hide SearchFilter;
 
 class SearchApiRepository extends ApiRepository {
   final SearchApi _api;
 
   const SearchApiRepository(this._api);
+
+  /// The ids of [ownerId]'s assets in the server's trash that are offline: of an external library, their files no
+  /// longer found by the server, which put them there and keeps them when the trash is restored or emptied (and back
+  /// where they were once the files are found again). Searched with partners' assets too, whose are left out
+  Future<Set<String>> offlineInTrash(String ownerId) async {
+    final ids = <String>{};
+    String? cursor;
+    do {
+      final response = await _api.searchAssets(
+        MetadataSearchDto(
+          filter: Optional.present(
+            api.SearchFilter(
+              isOffline: Optional.present(BoolFilter(eq: true)),
+              // (in the trash: trashed at all)
+              trashedAt: Optional.present(DateFilterNullable(gte: Optional.present(DateTime.utc(1970)))),
+              or: const Optional.absent(),
+            ),
+          ),
+          // (the filter excludes the fields it replaces)
+          albumIds: const Optional.absent(),
+          personIds: const Optional.absent(),
+          tagIds: const Optional.absent(),
+          size: const Optional.present(1000),
+          cursor: cursor == null ? const Optional.absent() : Optional.present(cursor),
+        ),
+      );
+      if (response == null) {
+        break;
+      }
+      ids.addAll([
+        for (final asset in response.assets.items)
+          if (asset.ownerId == ownerId) asset.id,
+      ]);
+      cursor = response.assets.nextCursor;
+    } while (cursor != null);
+    return ids;
+  }
 
   /// `size`: of a page of a search by metadata (1000 by default)
   Future<SearchResponseDto?> search(SearchFilter filter, int page, {int size = 1000}) {

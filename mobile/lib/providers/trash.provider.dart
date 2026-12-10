@@ -7,9 +7,13 @@ import 'package:immich_mobile/domain/models/asset/base_asset.model.dart';
 import 'package:immich_mobile/domain/models/timeline.model.dart';
 import 'package:immich_mobile/domain/services/timeline.service.dart';
 import 'package:immich_mobile/extensions/platform_extensions.dart';
+import 'package:immich_mobile/infrastructure/repositories/search_api.repository.dart';
 import 'package:immich_mobile/providers/background_sync.provider.dart';
 import 'package:immich_mobile/repositories/device_trash.repository.dart';
 import 'package:immich_mobile/repositories/permission.repository.dart';
+import 'package:logging/logging.dart';
+
+final _log = Logger('Trash');
 
 /// Whether the device has a trash Immich can show: Android 11 and later (Photos does not let apps read its Recently
 /// Deleted album; Android 10 has no trash)
@@ -104,6 +108,17 @@ List<BaseAsset> mergeTrash(List<BaseAsset> server, List<DeviceTrashEntry> device
   }
   merged.sort((a, b) => b.createdAt.compareTo(a.createdAt));
   return merged;
+}
+
+/// The ids of [ownerId]'s assets in the server's trash that are offline ([SearchApiRepository.offlineInTrash]), as far
+/// as the server tells: none where it cannot (they are then left to the server, which keeps them as before)
+Future<Set<String>> offlineInServerTrash(SearchApiRepository api, String ownerId) async {
+  try {
+    return await api.offlineInTrash(ownerId).timeout(const Duration(seconds: 10));
+  } catch (error, stack) {
+    _log.warning('Could not tell the offline assets of the trash', error, stack);
+    return const {};
+  }
 }
 
 /// The copies in the device's trash ([entries]) of what the trash as one shows

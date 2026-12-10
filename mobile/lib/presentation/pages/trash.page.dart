@@ -13,6 +13,7 @@ import 'package:immich_mobile/presentation/widgets/bottom_sheet/trash_bottom_she
 import 'package:immich_mobile/presentation/widgets/timeline/timeline.widget.dart';
 import 'package:immich_mobile/providers/infrastructure/action.provider.dart';
 import 'package:immich_mobile/providers/infrastructure/db.provider.dart';
+import 'package:immich_mobile/providers/infrastructure/search.provider.dart';
 import 'package:immich_mobile/providers/infrastructure/timeline.provider.dart';
 import 'package:immich_mobile/providers/server_info.provider.dart';
 import 'package:immich_mobile/providers/trash.provider.dart';
@@ -231,23 +232,13 @@ class _MergedTrashKebabMenu extends ConsumerWidget {
         BaseActionButton(
           label: context.t.empty_trash,
           iconData: Icons.delete_forever_outlined,
-          onPressed: () =>
-              deleteFromTrash(context, ref, _all(ref), confirmation: context.t.empty_trash_confirmation).ignore(),
+          onPressed: () => deleteFromTrash(context, ref, _all(ref), all: true).ignore(),
           menuItem: true,
         ),
         BaseActionButton(
           label: context.t.restore_all,
           iconData: Icons.restore_outlined,
-          onPressed: () async {
-            final confirmed = await showDialog<bool>(
-              context: context,
-              builder: (_) =>
-                  ConfirmDialog(title: context.t.restore_all, content: context.t.assets_restore_confirmation),
-            );
-            if (confirmed == true && context.mounted) {
-              await restoreFromTrash(context, ref, _all(ref));
-            }
-          },
+          onPressed: () => restoreFromTrash(context, ref, _all(ref), all: true).ignore(),
           menuItem: true,
         ),
       ],
@@ -272,25 +263,32 @@ MenuStyle _menuStyle(BuildContext context) => MenuStyle(
 class _TrashKebabMenu extends ConsumerWidget {
   const _TrashKebabMenu();
 
+  /// Asks, then runs [action] on the whole trash; [offlineNote] tells of its offline assets, which the server leaves in
+  /// it (only when there are some)
   Future<void> _confirmAndRun(
     BuildContext context,
     WidgetRef ref, {
     required String title,
     required String content,
-    required Future<ActionResult> Function(String userId) action,
+    required String Function(int count) offlineNote,
+    required Future<ActionResult> Function(String userId, {Set<String> offline}) action,
     required String Function(int count) successMsg,
   }) async {
+    final user = ref.read(currentUserProvider);
+    if (user == null) {
+      return;
+    }
+    final offline = await offlineInServerTrash(ref.read(searchApiRepositoryProvider), user.id);
+    if (!context.mounted) {
+      return;
+    }
     await showDialog<bool>(
       context: context,
       builder: (_) => ConfirmDialog(
         title: title,
-        content: content,
+        content: offline.isEmpty ? content : '$content\n\n${offlineNote(offline.length)}',
         onOk: () async {
-          final user = ref.read(currentUserProvider);
-          if (user == null) {
-            return;
-          }
-          final result = await action(user.id);
+          final result = await action(user.id, offline: offline);
           if (!context.mounted) {
             return;
           }
@@ -318,6 +316,7 @@ class _TrashKebabMenu extends ConsumerWidget {
             ref,
             title: context.t.empty_trash,
             content: context.t.empty_trash_confirmation,
+            offlineNote: (count) => context.t.trash_offline_empty_note(count: count),
             action: ref.read(actionProvider.notifier).emptyTrash,
             successMsg: (count) => context.t.assets_permanently_deleted_count(count: count),
           ),
@@ -330,7 +329,8 @@ class _TrashKebabMenu extends ConsumerWidget {
             context,
             ref,
             title: context.t.restore_all,
-            content: context.t.assets_restore_confirmation,
+            content: context.t.trash_restore_all_confirmation,
+            offlineNote: (count) => context.t.trash_offline_restore_note(count: count),
             action: ref.read(actionProvider.notifier).restoreAllTrash,
             successMsg: (count) => context.t.assets_restored_count(count: count),
           ),

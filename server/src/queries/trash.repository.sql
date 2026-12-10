@@ -8,6 +8,7 @@ set
 where
   "ownerId" = $3
   and "status" = $4
+  and "isOffline" = $5
 
 -- TrashRepository.empty
 update "asset"
@@ -16,6 +17,7 @@ set
 where
   "ownerId" = $2
   and "status" = $3
+  and "isOffline" = $4
 
 -- TrashRepository.restoreAll
 update "asset"
@@ -24,4 +26,5 @@ set
   "deletedAt" = $2
 where
   "status" = $3
-  and "id" in ($4)
+  and "isOffline" = $4
+  and "id" in ($5)

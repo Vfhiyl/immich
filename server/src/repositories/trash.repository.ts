@@ -4,6 +4,9 @@ import { DummyValue, GenerateSql } from 'src/decorators.js';
 import { AssetStatus } from 'src/enum.js';
 import { DB } from 'src/schema/index.js';
 
+// Offline assets (of an external library, their files not found) stay in the trash when it is restored or emptied,
+// whether the library's scan put them there or the user had before: restored, they could not be opened; once their
+// files are found again they can be. Deleting them for good by id still does
 export class TrashRepository {
   constructor(@InjectKysely() private db: Kysely<DB>) {}
 
@@ -17,6 +20,7 @@ export class TrashRepository {
       .updateTable('asset')
       .where('ownerId', '=', userId)
       .where('status', '=', AssetStatus.Trashed)
+      .where('isOffline', '=', false)
       .set({ status: AssetStatus.Active, deletedAt: null })
       .executeTakeFirst();
 
@@ -29,6 +33,7 @@ export class TrashRepository {
       .updateTable('asset')
       .where('ownerId', '=', userId)
       .where('status', '=', AssetStatus.Trashed)
+      .where('isOffline', '=', false)
       .set({ status: AssetStatus.Deleted })
       .executeTakeFirst();
 
@@ -44,6 +49,7 @@ export class TrashRepository {
     const { numUpdatedRows } = await this.db
       .updateTable('asset')
       .where('status', '=', AssetStatus.Trashed)
+      .where('isOffline', '=', false)
       .where('id', 'in', ids)
       .set({ status: AssetStatus.Active, deletedAt: null })
       .executeTakeFirst();

@@ -1,5 +1,5 @@
 import 'package:async/async.dart';
-import 'package:drift/drift.dart';
+import 'package:drift/drift.dart' hide isNull;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:immich_mobile/data/db/main/table/remote/asset.drift.dart';
 import 'package:immich_mobile/domain/models/asset/base_asset.model.dart';
@@ -18,6 +18,30 @@ void main() {
 
   tearDown(() async {
     await ctx.dispose();
+  });
+
+  group('the whole trash, as the server changes it', () {
+    test('restores and empties all of it but its offline assets, which the server leaves in it', () async {
+      final user = await ctx.newUser();
+      final trashed = DateTime(2026, 12, 1);
+      final restorable = await ctx.newRemoteAsset(ownerId: user.id, deletedAt: trashed);
+      final offline = await ctx.newRemoteAsset(ownerId: user.id, deletedAt: trashed);
+
+      await sut.restoreAllTrash(user.id, keep: {offline.id});
+
+      Future<DateTime?> deletedAt(String id) async => (await (ctx.db.select(
+        ctx.db.remoteAssetEntity,
+      )..where((row) => row.id.equals(id))).getSingleOrNull())?.deletedAt;
+      expect(await deletedAt(restorable.id), isNull);
+      expect(await deletedAt(offline.id), trashed);
+
+      final deletable = await ctx.newRemoteAsset(ownerId: user.id, deletedAt: trashed);
+      await sut.emptyTrash(user.id, keep: {offline.id});
+
+      expect(await deletedAt(deletable.id), isNull, reason: 'gone');
+      expect(await deletedAt(offline.id), trashed);
+      expect(await deletedAt(restorable.id), isNull, reason: 'not in the trash');
+    });
   });
 
   group('getStackChildren', () {

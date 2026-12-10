@@ -64,9 +64,9 @@ class ActionNotifier extends Notifier<void> {
     };
   }
 
-  Future<ActionResult> emptyTrash(String userId) async {
+  Future<ActionResult> emptyTrash(String userId, {Set<String> offline = const {}}) async {
     try {
-      final count = await _service.emptyTrash(userId);
+      final count = await _service.emptyTrash(userId, offline: offline);
       return ActionResult(count: count, success: true);
     } catch (error, stack) {
       _logger.severe('Failed to empty trash', error, stack);
@@ -74,9 +74,9 @@ class ActionNotifier extends Notifier<void> {
     }
   }
 
-  Future<ActionResult> restoreAllTrash(String userId) async {
+  Future<ActionResult> restoreAllTrash(String userId, {Set<String> offline = const {}}) async {
     try {
-      final count = await _service.restoreAllTrash(userId);
+      final count = await _service.restoreAllTrash(userId, offline: offline);
       return ActionResult(count: count, success: true);
     } catch (error, stack) {
       _logger.severe('Failed to restore all trash assets', error, stack);

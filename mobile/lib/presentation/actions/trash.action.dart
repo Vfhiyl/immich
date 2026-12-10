@@ -7,6 +7,7 @@ import 'package:immich_mobile/generated/translations.g.dart';
 import 'package:immich_mobile/presentation/actions/action.dart';
 import 'package:immich_mobile/presentation/widgets/device_removal.dart';
 import 'package:immich_mobile/providers/infrastructure/asset.provider.dart';
+import 'package:immich_mobile/providers/infrastructure/search.provider.dart';
 import 'package:immich_mobile/providers/infrastructure/timeline.provider.dart';
 import 'package:immich_mobile/providers/infrastructure/toast.provider.dart';
 import 'package:immich_mobile/providers/trash.provider.dart';
@@ -106,25 +107,27 @@ class DeleteTrashAction extends AssetActionBuilder {
 
 /// Restores [items]: first their copies in the device's trash (the system may ask to allow each batch; it offers to
 /// let Immich manage media first, when that would be more than once), then on the server those whose device's copy
-/// was restored or that had none (the user may not allow a batch: those stay in the trash, both copies). Returns how
-/// many items were restored
-Future<int> restoreFromTrash(BuildContext context, WidgetRef ref, List<TrashItem> items) {
-  return _change(context, ref, items, restore: true);
+/// was restored or that had none (the user may not allow a batch: those stay in the trash, both copies). [all]: the
+/// whole trash, asked first. Offline assets (of an external library, their files gone) are left in the trash, as the
+/// server leaves them: told only when there are some (asking first then also for selected items). Returns how many
+/// items were restored
+Future<int> restoreFromTrash(BuildContext context, WidgetRef ref, List<TrashItem> items, {bool all = false}) {
+  return _change(context, ref, items, restore: true, all: all);
 }
 
 /// Deletes [items] for good, as [restoreFromTrash] restores them: asked once by Immich (the server's copies cannot be
-/// brought back), with [confirmation] (else as of the selected items), unless they are only on the device and the
-/// system asks
-Future<int> deleteFromTrash(BuildContext context, WidgetRef ref, List<TrashItem> items, {String? confirmation}) {
-  return _change(context, ref, items, restore: false, confirmation: confirmation);
+/// brought back), unless they are only on the device and the system asks. [all]: emptying the trash, which leaves
+/// offline assets in it, as the server does (told only when there are some)
+Future<int> deleteFromTrash(BuildContext context, WidgetRef ref, List<TrashItem> items, {bool all = false}) {
+  return _change(context, ref, items, restore: false, all: all);
 }
 
 Future<int> _change(
   BuildContext context,
   WidgetRef ref,
-  List<TrashItem> items, {
+  List<TrashItem> selected, {
   required bool restore,
-  String? confirmation,
+  required bool all,
 }) async {
   // (read now: the action's widget goes with the items it changes)
   final t = context.t;
@@ -132,23 +135,81 @@ Future<int> _change(
   final notifier = ref.read(deviceTrashProvider.notifier);
   final assetService = ref.read(assetServiceProvider);
   final toastService = ref.read(toastServiceProvider);
-
-  final deviceIds = [for (final item in items) ?item.deviceId];
-  final hasRemote = items.any((item) => item.remoteId != null);
-
-  Future<bool> confirm(BuildContext context) async {
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (_) => ConfirmDialog(
-        title: t.delete_permanently,
-        content: confirmation ?? t.trash_delete_confirmation(count: items.length),
-        ok: t.delete_permanently,
-      ),
-    );
-    return confirmed == true;
-  }
+  final searchApi = ref.read(searchApiRepositoryProvider);
+  final userId = ref.read(authUserProvider).id;
 
   try {
+    // the server restores no offline asset (nor empties them from the trash): their server's part is left alone
+    final offline = restore || all ? await offlineInServerTrash(searchApi, userId) : const <String>{};
+    final offlineCount = selected.where((item) => offline.contains(item.remoteId)).length;
+    final items = offlineCount == 0
+        ? selected
+        : [
+            for (final item in selected)
+              if (!offline.contains(item.remoteId))
+                item
+              else if (item.deviceId != null)
+                (remoteId: null, deviceId: item.deviceId),
+          ];
+    if (items.isEmpty) {
+      // nothing else to do: why, in full
+      if (offlineCount > 0 && context.mounted) {
+        await showDialog<void>(
+          context: context,
+          builder: (context) => AlertDialog(
+            title: Text(restore ? (all ? t.restore_all : t.restore) : t.empty_trash),
+            content: Text(
+              restore
+                  ? t.trash_offline_only_restore_note(count: offlineCount)
+                  : t.trash_offline_only_empty_note(count: offlineCount),
+            ),
+            actions: [TextButton(onPressed: () => Navigator.of(context).pop(), child: Text(t.ok))],
+          ),
+        );
+      }
+      return 0;
+    }
+    final offlineNote = offlineCount == 0
+        ? null
+        : restore
+        ? t.trash_offline_restore_note(count: offlineCount)
+        : t.trash_offline_empty_note(count: offlineCount);
+
+    final deviceIds = [for (final item in items) ?item.deviceId];
+    final hasRemote = items.any((item) => item.remoteId != null);
+
+    Future<bool> confirm(BuildContext context) async {
+      final String title;
+      final String content;
+      if (restore && !all) {
+        // (asked only for offline ones among them: why first, then about the others)
+        title = t.restore;
+        content =
+            '${t.trash_offline_selected_restore_note(count: offlineCount)}\n\n'
+            '${t.trash_restore_others_confirmation(count: items.length)}';
+      } else if (restore) {
+        (title, content) = (t.restore_all, t.trash_restore_all_confirmation);
+      } else if (all) {
+        (title, content) = (t.empty_trash, t.empty_trash_confirmation);
+      } else {
+        (title, content) = (t.delete_permanently, t.trash_delete_confirmation(count: items.length));
+      }
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (_) => ConfirmDialog(
+          title: title,
+          content: offlineNote == null || (restore && !all) ? content : '$content\n\n$offlineNote',
+          ok: restore ? t.restore : t.delete_permanently,
+        ),
+      );
+      return confirmed == true;
+    }
+
+    // restoring the whole trash is asked first; restoring selected items, only when some of them are offline (to tell)
+    if (restore && (all || offlineNote != null) && !(context.mounted && await confirm(context))) {
+      return 0;
+    }
+
     var changedOnDevice = <String>{};
     if (deviceIds.isNotEmpty) {
       await removal.run(
@@ -178,11 +239,10 @@ Future<int> _change(
     if (remoteIds.isNotEmpty) {
       await (restore ? assetService.restoreTrash(remoteIds) : assetService.delete(remoteIds));
     }
-    toastService.success(
-      restore
-          ? t.assets_restored_count(count: changed.length)
-          : t.assets_permanently_deleted_count(count: changed.length),
-    );
+    final done = restore
+        ? t.assets_restored_count(count: changed.length)
+        : t.assets_permanently_deleted_count(count: changed.length);
+    toastService.success(done);
     return changed.length;
   } catch (error, stack) {
     handleError(

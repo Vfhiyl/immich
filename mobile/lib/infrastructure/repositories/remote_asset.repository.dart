@@ -142,14 +142,18 @@ class RemoteAssetRepository extends DatabaseAccessor<Drift> with $RemoteAssetRep
     });
   }
 
-  Future<void> emptyTrash(String ownerId) async {
-    await _db.remoteAssetEntity.deleteWhere((t) => t.deletedAt.isNotNull() & t.ownerId.equals(ownerId));
+  /// Removes [ownerId]'s trash, as the server empties it: but those of [keep] (offline assets, which it keeps)
+  Future<void> emptyTrash(String ownerId, {Set<String> keep = const {}}) async {
+    await _db.remoteAssetEntity.deleteWhere(
+      (t) => t.deletedAt.isNotNull() & t.ownerId.equals(ownerId) & t.id.isNotIn(keep),
+    );
   }
 
-  Future<void> restoreAllTrash(String ownerId) async {
-    await (_db.remoteAssetEntity.update()..where((t) => t.deletedAt.isNotNull() & t.ownerId.equals(ownerId))).write(
-      const RemoteAssetEntityCompanion(deletedAt: Value(null)),
-    );
+  /// Restores [ownerId]'s trash, as the server restores it: but those of [keep] (offline assets, which it does not)
+  Future<void> restoreAllTrash(String ownerId, {Set<String> keep = const {}}) async {
+    await (_db.remoteAssetEntity.update()
+          ..where((t) => t.deletedAt.isNotNull() & t.ownerId.equals(ownerId) & t.id.isNotIn(keep)))
+        .write(const RemoteAssetEntityCompanion(deletedAt: Value(null)));
   }
 
   Future<void> deleteAssets(List<String> ids) {
