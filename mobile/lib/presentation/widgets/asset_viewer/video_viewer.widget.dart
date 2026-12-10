@@ -11,6 +11,7 @@ import 'package:immich_mobile/extensions/platform_extensions.dart';
 import 'package:immich_mobile/generated/translations.g.dart';
 import 'package:immich_mobile/providers/asset_viewer/asset_viewer.provider.dart';
 import 'package:immich_mobile/providers/asset_viewer/is_motion_video_playing.provider.dart';
+import 'package:immich_mobile/providers/asset_viewer/video_playback_failure.dart';
 import 'package:immich_mobile/providers/asset_viewer/video_player_provider.dart';
 import 'package:immich_mobile/providers/cast.provider.dart';
 import 'package:immich_mobile/providers/infrastructure/asset.provider.dart';
@@ -292,10 +293,11 @@ class NativeVideoViewerState extends ConsumerState<NativeVideoViewer> with Widge
   }
 
   void _onError() {
-    if (!mounted) {
+    // (cleared when a video is loaded)
+    if (!mounted || _controller?.onError.value == null) {
       return;
     }
-    _notifier.fail('Error playing ${widget.asset.name}: ${_controller?.onError.value}');
+    unawaited(_notifier.fail('Error playing ${widget.asset.name}: ${_controller?.onError.value}'));
   }
 
   void _removeListeners() {
@@ -317,7 +319,7 @@ class NativeVideoViewerState extends ConsumerState<NativeVideoViewer> with Widge
       return;
     }
     if (source == null) {
-      _notifier.fail('No source to play ${widget.asset.name} from');
+      unawaited(_notifier.fail('No source to play ${widget.asset.name} from'));
       return;
     }
 
@@ -354,6 +356,7 @@ class NativeVideoViewerState extends ConsumerState<NativeVideoViewer> with Widge
   Widget build(BuildContext context) {
     final isCasting = ref.watch(castProvider.select((c) => c.isCasting));
     final status = ref.watch(videoPlayerProvider(widget.asset.id).select((v) => v.status));
+    final failure = ref.watch(videoPlayerProvider(widget.asset.id).select((v) => v.failure));
     // https://github.com/flutter/flutter/issues/97499: iOS platform views are only disposed in frames containing platform views, or on
     // the first frame after a platform view disappears. Animating this view away uses those disappearing frames. Instead, forcibly remove
     // the view from the tree when we start a route transition, which has the side effect of properly ordering the `dispose`
@@ -378,7 +381,7 @@ class NativeVideoViewerState extends ConsumerState<NativeVideoViewer> with Widge
             ),
             // (a motion photo is still its photo)
             if (status == VideoPlaybackStatus.failed && !widget.asset.isMotionPhoto)
-              const Center(child: _PlaybackFailed()),
+              Center(child: _PlaybackFailed(failure)),
           ],
         ],
       ),
@@ -386,14 +389,28 @@ class NativeVideoViewerState extends ConsumerState<NativeVideoViewer> with Widge
   }
 }
 
-/// Tells that the video cannot be played, over its thumbnail
+/// Tells that the video cannot be played, over its thumbnail, and why, once known ([failure]); trying again is the
+/// play button's (the viewer's controls)
 class _PlaybackFailed extends StatelessWidget {
-  const _PlaybackFailed();
+  const _PlaybackFailed(this.failure);
+
+  final PlaybackFailure? failure;
 
   static const _shadows = [Shadow(color: Colors.black87, blurRadius: 6, offset: Offset(0, 1))];
 
+  static String? _reason(Translations t, PlaybackFailure? failure) => switch (failure?.problem) {
+    null || PlaybackProblem.unknown => null,
+    PlaybackProblem.offline => t.video_playback_failed_offline,
+    PlaybackProblem.serverUnreachable => t.video_playback_failed_server_unreachable,
+    PlaybackProblem.notOnServer => t.video_playback_failed_not_on_server,
+    PlaybackProblem.serverError => t.video_playback_failed_server_error(status: '${failure?.status}'),
+    PlaybackProblem.unreadable => t.video_playback_failed_unreadable,
+    PlaybackProblem.unsupported => t.video_playback_failed_unsupported,
+  };
+
   @override
   Widget build(BuildContext context) {
+    final reason = _reason(context.t, failure);
     return DecoratedBox(
       decoration: BoxDecoration(color: Colors.black54, borderRadius: BorderRadius.circular(16)),
       child: Padding(
@@ -408,6 +425,12 @@ class _PlaybackFailed extends StatelessWidget {
               textAlign: TextAlign.center,
               style: context.textTheme.bodyLarge?.copyWith(color: Colors.white, shadows: _shadows),
             ),
+            if (reason != null)
+              Text(
+                reason,
+                textAlign: TextAlign.center,
+                style: context.textTheme.bodyMedium?.copyWith(color: Colors.white70, shadows: _shadows),
+              ),
           ],
         ),
       ),

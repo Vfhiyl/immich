@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:immich_mobile/constants/colors.dart';
 import 'package:immich_mobile/extensions/duration_extensions.dart';
+import 'package:immich_mobile/generated/translations.g.dart';
 import 'package:immich_mobile/models/cast/cast_manager_state.dart';
 import 'package:immich_mobile/providers/asset_viewer/asset_viewer.provider.dart';
 import 'package:immich_mobile/providers/asset_viewer/video_player_provider.dart';
@@ -91,8 +92,9 @@ class _VideoControlsState extends ConsumerState<VideoControls> {
         ? cast.castState == CastState.playing
         : videoStatus == VideoPlaybackStatus.playing || videoStatus == VideoPlaybackStatus.buffering;
     final isFinished = !isCasting && videoStatus == VideoPlaybackStatus.completed;
-    // (nothing to play)
+    // (nothing to play: the button tries again where that can help)
     final isFailed = !isCasting && videoStatus == VideoPlaybackStatus.failed;
+    final canRetry = isFailed && (ref.watch(_provider.select((v) => v.failure?.canRetry)) ?? false);
 
     ref.listen(assetViewerProvider.select((v) => v.showingControls), (prev, showing) {
       if (showing && prev != showing) {
@@ -115,14 +117,17 @@ class _VideoControlsState extends ConsumerState<VideoControls> {
                 iconSize: 32,
                 padding: const EdgeInsets.all(12),
                 constraints: const BoxConstraints(),
-                icon: isFinished
+                icon: canRetry
+                    ? const Icon(Icons.refresh_rounded, color: Colors.white, shadows: VideoControls._controlShadows)
+                    : isFinished
                     ? const Icon(Icons.replay, color: Colors.white, shadows: VideoControls._controlShadows)
                     : AnimatedPlayPause(
                         color: isFailed ? Colors.white38 : Colors.white,
                         playing: isPlaying,
                         shadows: VideoControls._controlShadows,
                       ),
-                onPressed: isFailed ? null : () => _toggle(isCasting),
+                tooltip: canRetry ? context.t.retry : null,
+                onPressed: isFailed && !canRetry ? null : () => _toggle(isCasting),
               ),
               const Spacer(),
               IgnorePointer(

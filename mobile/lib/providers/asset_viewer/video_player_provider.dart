@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:freezed_annotation/freezed_annotation.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
+import 'package:immich_mobile/providers/asset_viewer/video_playback_failure.dart';
 import 'package:logging/logging.dart';
 import 'package:native_video_player/native_video_player.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
@@ -9,7 +10,7 @@ import 'package:wakelock_plus/wakelock_plus.dart';
 part 'video_player_provider.freezed.dart';
 
 /// [failed]: the video cannot be played (its file or the server cannot be read, or the player cannot play what it
-/// read); it stays so, rather than buffering for ever
+/// read: [VideoPlayerState.failure] tells which, once known); it stays so, rather than buffering for ever
 enum VideoPlaybackStatus { paused, playing, buffering, completed, failed }
 
 @freezed
@@ -18,6 +19,9 @@ abstract class VideoPlayerState with _$VideoPlayerState {
     required Duration position,
     required Duration duration,
     required VideoPlaybackStatus status,
+
+    /// Why it [VideoPlaybackStatus.failed] (null while that is being found out)
+    PlaybackFailure? failure,
   }) = _VideoPlayerState;
 }
 
@@ -31,13 +35,20 @@ final videoPlayerProvider = StateNotifierProvider.autoDispose.family<VideoPlayer
   ref,
   name,
 ) {
-  return VideoPlayerNotifier();
+  return VideoPlayerNotifier(ref.watch(videoFailureDiagnosisProvider));
 });
 
 class VideoPlayerNotifier extends StateNotifier<VideoPlayerState> {
   static final _log = Logger('VideoPlayerNotifier');
 
-  VideoPlayerNotifier() : super(_defaultState);
+  VideoPlayerNotifier([VideoFailureDiagnosis? diagnosis])
+    : _diagnosis = diagnosis ?? VideoFailureDiagnosis(),
+      super(_defaultState);
+
+  final VideoFailureDiagnosis _diagnosis;
+
+  /// The video loaded (or being loaded)
+  VideoSource? _source;
 
   NativeVideoPlayerController? _controller;
   Timer? _bufferingTimer;
@@ -68,25 +79,49 @@ class VideoPlayerNotifier extends StateNotifier<VideoPlayerState> {
       return;
     }
     _loaded = true;
+    _source = source;
+    // (an error of the player is told once it changes: the same again, on trying again, would not be)
+    _controller?.onError.value = null;
     if (_failed) {
-      state = state.copyWith(status: VideoPlaybackStatus.paused);
+      state = state.copyWith(status: VideoPlaybackStatus.paused, failure: null);
     }
     _startBufferingTimer();
     try {
       await _controller?.loadVideoSource(source);
     } catch (e) {
-      fail('Error loading video source: $e');
+      unawaited(fail('Error loading video source: $e'));
     }
   }
 
-  /// The video cannot be played ([reason]): it stops buffering, and shows so
-  void fail(String reason) {
+  /// The video cannot be played ([reason]): it stops buffering, and shows so, then why ([VideoPlayerState.failure],
+  /// found out from what can be checked)
+  Future<void> fail(String reason) async {
     _log.severe(reason);
     _bufferingTimer?.cancel();
     unawaited(WakelockPlus.disable());
-    if (mounted) {
-      state = state.copyWith(status: VideoPlaybackStatus.failed);
+    if (!mounted) {
+      return;
     }
+    state = state.copyWith(status: VideoPlaybackStatus.failed, failure: null);
+    final source = _source;
+    final failure = await _diagnosis.diagnose(source);
+    // (unless it was tried again meanwhile)
+    if (mounted && _failed && identical(source, _source)) {
+      _log.info(
+        'Playback of ${source?.path} failed: ${failure.problem}${failure.status == null ? '' : ' (HTTP ${failure.status})'}',
+      );
+      state = state.copyWith(failure: failure);
+    }
+  }
+
+  /// Loads the video again and plays it, when that can help ([PlaybackFailure.canRetry])
+  Future<void> retry() async {
+    final source = _source;
+    if (!_failed || source == null || !(state.failure?.canRetry ?? false)) {
+      return;
+    }
+    await load(source);
+    await play();
   }
 
   Future<void> pause() async {
@@ -159,6 +194,7 @@ class VideoPlayerNotifier extends StateNotifier<VideoPlayerState> {
       case VideoPlaybackStatus.completed:
         unawaited(restart());
       case VideoPlaybackStatus.failed:
+        unawaited(retry());
     }
   }
 
