@@ -1,10 +1,9 @@
 <script lang="ts">
   import MenuOption from '#lib/components/shared-components/context-menu/MenuOption.svelte';
   import { AssetAction } from '#lib/constants.ts';
-  import { handleError } from '#lib/utils/handle-error.ts';
+  import { handleRestoreAssets } from '#lib/services/trash.service.ts';
   import { toTimelineAsset } from '#lib/utils/timeline-util.ts';
-  import { restoreAssets, type AssetResponseDto } from '@immich/sdk';
-  import { toastManager } from '@immich/ui';
+  import type { AssetResponseDto } from '@immich/sdk';
   import { mdiHistory } from '@mdi/js';
   import { t } from 'svelte-i18n';
   import type { OnAction } from './action';
@@ -17,14 +16,12 @@
   let { asset = $bindable(), onAction }: Props = $props();
 
   const handleRestoreAsset = async () => {
-    try {
-      await restoreAssets({ bulkIdsDto: { ids: [asset.id] } });
-      asset.isTrashed = false;
-      onAction({ type: AssetAction.RESTORE, asset: toTimelineAsset(asset) });
-      toastManager.primary($t('restored_asset'));
-    } catch (error) {
-      handleError(error, $t('errors.unable_to_restore_assets'));
+    const restoredIds = await handleRestoreAssets([asset.id]);
+    if (restoredIds.length === 0) {
+      return;
     }
+    asset.isTrashed = false;
+    onAction({ type: AssetAction.RESTORE, asset: toTimelineAsset(asset) });
   };
 </script>
 

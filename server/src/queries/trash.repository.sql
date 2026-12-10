@@ -28,3 +28,5 @@ where
   "status" = $3
   and "isOffline" = $4
   and "id" in ($5)
+returning
+  "id"

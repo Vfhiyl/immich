@@ -40,20 +40,22 @@ export class TrashRepository {
     return Number(numUpdatedRows);
   }
 
+  /** Returns the ids of those restored */
   @GenerateSql({ params: [[DummyValue.UUID]] })
-  async restoreAll(ids: string[]): Promise<number> {
+  async restoreAll(ids: string[]): Promise<string[]> {
     if (ids.length === 0) {
-      return 0;
+      return [];
     }
 
-    const { numUpdatedRows } = await this.db
+    const restored = await this.db
       .updateTable('asset')
       .where('status', '=', AssetStatus.Trashed)
       .where('isOffline', '=', false)
       .where('id', 'in', ids)
       .set({ status: AssetStatus.Active, deletedAt: null })
-      .executeTakeFirst();
+      .returning('id')
+      .execute();
 
-    return Number(numUpdatedRows);
+    return restored.map(({ id }) => id);
   }
 }

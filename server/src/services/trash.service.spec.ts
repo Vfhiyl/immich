@@ -39,12 +39,33 @@ describe(TrashService.name, () => {
 
     it('should restore a batch of assets', async () => {
       mocks.access.asset.checkOwnerAccess.mockResolvedValue(new Set(['asset1', 'asset2']));
-      mocks.trash.restoreAll.mockResolvedValue(0);
+      mocks.trash.restoreAll.mockResolvedValue(['asset1', 'asset2']);
 
-      await sut.restoreAssets(authStub.user1, { ids: ['asset1', 'asset2'] });
+      await expect(sut.restoreAssets(authStub.user1, { ids: ['asset1', 'asset2'] })).resolves.toEqual({ count: 2 });
 
       expect(mocks.trash.restoreAll).toHaveBeenCalledWith(['asset1', 'asset2']);
       expect(mocks.job.queue.mock.calls).toEqual([]);
+    });
+
+    it('should count and tell of only those restored (offline assets are not)', async () => {
+      mocks.access.asset.checkOwnerAccess.mockResolvedValue(new Set(['asset1', 'offline']));
+      mocks.trash.restoreAll.mockResolvedValue(['asset1']);
+
+      await expect(sut.restoreAssets(authStub.user1, { ids: ['asset1', 'offline'] })).resolves.toEqual({ count: 1 });
+
+      expect(mocks.event.emit).toHaveBeenCalledWith('AssetRestoreAll', {
+        assetIds: ['asset1'],
+        userId: authStub.user1.user.id,
+      });
+    });
+
+    it('should tell of nothing when none was restored', async () => {
+      mocks.access.asset.checkOwnerAccess.mockResolvedValue(new Set(['offline']));
+      mocks.trash.restoreAll.mockResolvedValue([]);
+
+      await expect(sut.restoreAssets(authStub.user1, { ids: ['offline'] })).resolves.toEqual({ count: 0 });
+
+      expect(mocks.event.emit).not.toHaveBeenCalled();
     });
   });
 

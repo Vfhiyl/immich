@@ -1,9 +1,8 @@
 <script lang="ts">
   import { assetMultiSelectManager } from '#lib/managers/asset-multi-select-manager.svelte.ts';
+  import { handleRestoreAssets } from '#lib/services/trash.service.ts';
   import type { OnRestore } from '#lib/utils/actions.ts';
-  import { handleError } from '#lib/utils/handle-error.ts';
-  import { restoreAssets } from '@immich/sdk';
-  import { Button, toastManager } from '@immich/ui';
+  import { Button } from '@immich/ui';
   import { mdiHistory } from '@mdi/js';
   import { t } from 'svelte-i18n';
 
@@ -19,13 +18,11 @@
     loading = true;
 
     try {
-      const ids = assetMultiSelectManager.assets.map((a) => a.id);
-      await restoreAssets({ bulkIdsDto: { ids } });
-      onRestore?.(ids);
-      toastManager.primary($t('assets_restored_count', { values: { count: ids.length } }));
-      assetMultiSelectManager.clear();
-    } catch (error) {
-      handleError(error, $t('errors.unable_to_restore_assets'));
+      const restoredIds = await handleRestoreAssets(assetMultiSelectManager.assets.map((a) => a.id));
+      if (restoredIds.length > 0) {
+        onRestore?.(restoredIds);
+        assetMultiSelectManager.clear();
+      }
     } finally {
       loading = false;
     }

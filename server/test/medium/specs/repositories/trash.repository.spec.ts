@@ -51,7 +51,7 @@ describe(TrashRepository.name, () => {
 
   it('should restore assets by id but offline ones', async () => {
     const { sut, trashed, trashedThenOffline, offline, stateOf, expectOfflineKept } = await setup();
-    await expect(sut.restoreAll([trashed.id, trashedThenOffline.id, offline.id])).resolves.toBe(1);
+    await expect(sut.restoreAll([trashed.id, trashedThenOffline.id, offline.id])).resolves.toEqual([trashed.id]);
     await expect(stateOf(trashed.id)).resolves.toEqual({ status: AssetStatus.Active, deletedAt: null });
     await expectOfflineKept();
   });
