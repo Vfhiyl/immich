@@ -16,6 +16,7 @@ import {
   ValidateLibraryResponseDto,
   mapLibrary,
 } from 'src/dtos/library.dto.js';
+import { mapNotification } from 'src/dtos/notification.dto.js';
 import {
   AssetStatus,
   AssetType,
@@ -25,7 +26,10 @@ import {
   ImmichWorker,
   JobName,
   JobStatus,
+  NotificationLevel,
+  NotificationType,
   QueueName,
+  SystemMetadataKey,
 } from 'src/enum.js';
 import { AssetCreate } from 'src/repositories/asset.repository.js';
 import type { ArgOf } from 'src/repositories/event.repository.js';
@@ -34,6 +38,21 @@ import { BaseService } from 'src/services/base.service.js';
 import type { JobOf } from 'src/types.js';
 import { mimeTypes } from 'src/utils/mime-types.js';
 import { batched, createLibraryMatcher, findOrFail, handlePromiseError } from 'src/utils/misc.js';
+
+const UNREACHABLE_ALERT_INTERVAL_MS = 24 * 60 * 60 * 1000;
+
+/** The import path that has [originalPath]: the longest, where they nest */
+export const findImportPath = (originalPath: string, importPaths: string[]): string | undefined => {
+  let found: string | undefined;
+  for (const importPath of importPaths) {
+    const folder = path.normalize(importPath).replace(/(.)\/+$/, '$1');
+    const has = folder === '/' || originalPath.startsWith(`${folder}/`);
+    if (has && (!found || folder.length > found.length)) {
+      found = folder;
+    }
+  }
+  return found;
+};
 
 @Injectable()
 export class LibraryService extends BaseService {
@@ -494,12 +513,25 @@ export class LibraryService extends BaseService {
     this.logger.debug(`Checking batch of ${assets.length} existing asset(s) in library ${job.libraryId}`);
 
     const stats = await Promise.all(
-      assets.map((asset) => this.storageRepository.stat(asset.originalPath).catch(() => null)),
+      assets.map((asset) =>
+        this.storageRepository.stat(asset.originalPath).catch((error: NodeJS.ErrnoException) => error),
+      ),
     );
+    const reachable = new Map<string, Promise<boolean>>();
+    let unavailable = 0;
 
     for (let i = 0; i < assets.length; i++) {
       const asset = assets[i];
-      const stat = stats[i];
+      const result = stats[i];
+      const stat = result instanceof Error ? null : result;
+      if (
+        result instanceof Error &&
+        !asset.isOffline &&
+        !(await this.isMissing(asset.originalPath, result, job.importPaths, reachable))
+      ) {
+        unavailable++;
+        continue;
+      }
       const action = this.checkExistingAsset(asset, stat);
       switch (action) {
         case AssetSyncResult.DO_NOTHING: {
@@ -559,6 +591,12 @@ export class LibraryService extends BaseService {
 
     await Promise.all(promises);
 
+    if (unavailable > 0) {
+      this.logger.warn(
+        `${unavailable} asset(s) of library ${job.libraryId} could not be read, but their storage may only be unavailable (not connected, or failing): left as they are`,
+      );
+    }
+
     const remainingCount = assets.length - assetIdsToOffline.length - assetIdsToUpdate.length - assetIdsToOnline.length;
     const cumulativePercentage = ((100 * job.progressCounter) / job.totalAssets).toFixed(1);
     this.logger.log(
@@ -566,6 +604,71 @@ export class LibraryService extends BaseService {
     );
 
     return JobStatus.Success;
+  }
+
+  /**
+  Whether the file at [originalPath], which could not be read ([error]), is gone: the system says there is no such
+  file, and the import path it is in ([importPaths], the longest that has it) can be read and has anything in it. Else
+  its storage may only be unavailable: unmounted or disconnected (a mount point left empty, or gone), or failing to
+  read (I/O, timeouts, permissions); then its asset is left as it is, in the timeline, until the storage is back.
+  [reachable] keeps what was found of each import path
+  */
+  private async isMissing(
+    originalPath: string,
+    error: NodeJS.ErrnoException,
+    importPaths: string[],
+    reachable: Map<string, Promise<boolean>>,
+  ): Promise<boolean> {
+    if (error.code !== 'ENOENT' && error.code !== 'ENOTDIR') {
+      return false;
+    }
+    const importPath = findImportPath(originalPath, importPaths);
+    if (!importPath) {
+      // (not in any import path: told apart by the paths of the library, not by its storage)
+      return true;
+    }
+    let isReachable = reachable.get(importPath);
+    if (!isReachable) {
+      isReachable = this.storageRepository.hasEntries(importPath);
+      reachable.set(importPath, isReachable);
+    }
+    return isReachable;
+  }
+
+  /** The import paths that cannot be read or have nothing in them */
+  private async findUnreachableImportPaths(importPaths: string[]): Promise<string[]> {
+    const reachable = await Promise.all(importPaths.map((importPath) => this.storageRepository.hasEntries(importPath)));
+    return importPaths.filter((_, i) => !reachable[i]);
+  }
+
+  /** Tells the admin of import paths of [library] that cannot be read, once a day at most for each */
+  private async alertUnreachable(library: { id: string; name: string }, importPaths: string[], now = new Date()) {
+    const alerted = (await this.systemMetadataRepository.get(SystemMetadataKey.LibraryUnreachableAlerts)) ?? {};
+    const due = importPaths.filter((importPath) => {
+      const last = alerted[`${library.id}:${importPath}`];
+      return !last || now.getTime() - Date.parse(last) >= UNREACHABLE_ALERT_INTERVAL_MS;
+    });
+    if (due.length === 0) {
+      return;
+    }
+    const admin = await this.userRepository.getAdmin();
+    if (admin) {
+      const notification = await this.notificationRepository.create({
+        userId: admin.id,
+        type: NotificationType.SystemMessage,
+        level: NotificationLevel.Warning,
+        title: 'Storage of an external library not connected',
+        description:
+          `Library "${library.name}": ${due.join(', ')} cannot be read or is empty. ` +
+          'Its photos and videos are kept where they are (their originals cannot be opened meanwhile). ' +
+          'Connect the storage again, then scan the library.',
+      });
+      this.websocketRepository.clientSend('on_notification', admin.id, mapNotification(notification));
+    }
+    for (const importPath of due) {
+      alerted[`${library.id}:${importPath}`] = now.toISOString();
+    }
+    await this.systemMetadataRepository.set(SystemMetadataKey.LibraryUnreachableAlerts, alerted);
   }
 
   private checkExistingAsset(
@@ -681,11 +784,29 @@ export class LibraryService extends BaseService {
   async handleAssetRemoval(job: JobOf<JobName.LibraryRemoveAsset>): Promise<JobStatus> {
     // This is only for handling file unlink events via the file watcher
     this.logger.verbose(`Deleting asset(s) ${job.paths} from library ${job.libraryId}`);
+    const library = await this.libraryRepository.get(job.libraryId);
+    if (!library) {
+      return JobStatus.Skipped;
+    }
+    const reachable = new Map<string, Promise<boolean>>();
     for (const assetPath of job.paths) {
       const asset = await this.assetRepository.getByLibraryIdAndOriginalPath(job.libraryId, assetPath);
-      if (asset) {
-        await this.assetRepository.remove(asset);
+      if (!asset) {
+        continue;
       }
+      // the watcher tells of files gone also when their storage goes (unmounted, disconnected): those are kept
+      const error = await this.storageRepository
+        .stat(assetPath)
+        .then(() => null)
+        .catch((error: NodeJS.ErrnoException) => error);
+      if (!error) {
+        continue;
+      }
+      if (!(await this.isMissing(assetPath, error, library.importPaths, reachable))) {
+        this.logger.warn(`File ${assetPath} of library ${job.libraryId} went with its storage, kept: ${error.code}`);
+        continue;
+      }
+      await this.assetRepository.remove(asset);
     }
 
     return JobStatus.Success;
@@ -719,6 +840,15 @@ export class LibraryService extends BaseService {
 
     if (affectedAssetCount === assetCount) {
       return JobStatus.Success;
+    }
+
+    // (told here, once a scan; each batch checks again, for storage lost during the scan)
+    const unreachable = await this.findUnreachableImportPaths(library.importPaths);
+    if (unreachable.length > 0) {
+      this.logger.warn(
+        `Import path(s) ${unreachable.join(', ')} of library ${library.id} cannot be read or are empty: their assets are left as they are until the storage is back`,
+      );
+      await this.alertUnreachable(library, unreachable);
     }
 
     this.logger.log(`Scanning library ${library.id} for assets missing from disk...`);

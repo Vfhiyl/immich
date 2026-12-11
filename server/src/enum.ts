@@ -423,6 +423,7 @@ export enum SystemMetadataKey {
   DerivedSizeRule = 'derived-size-rule',
   MemoryKills = 'memory-kills',
   JobHistoryAlerts = 'job-history-alerts',
+  LibraryUnreachableAlerts = 'library-unreachable-alerts',
 }
 
 export enum UserMetadataKey {

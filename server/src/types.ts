@@ -634,6 +634,8 @@ export interface SystemMetadata extends Record<SystemMetadataKey, Record<string,
   [SystemMetadataKey.MemoryKills]: MemoryKillState;
   /** When the admin was last told of each job that failed far more often than usual */
   [SystemMetadataKey.JobHistoryAlerts]: Record<string, string>;
+  /** When the admin was last told that an import path of a library could not be read, by library and path */
+  [SystemMetadataKey.LibraryUnreachableAlerts]: Record<string, string>;
   [SystemMetadataKey.AdminOnboarding]: { isOnboarded: boolean };
   [SystemMetadataKey.FacialRecognitionState]: { lastRun?: string };
   [SystemMetadataKey.License]: { licenseKey: string; activationKey: string; activatedAt: Date };

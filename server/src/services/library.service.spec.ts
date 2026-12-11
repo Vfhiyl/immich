@@ -8,11 +8,15 @@ import { AssetType, CronJob, ImmichWorker, JobName, JobStatus } from 'src/enum.j
 import { LibraryService } from 'src/services/library.service.js';
 import type { ILibraryBulkIdsJob, ILibraryFileJob } from 'src/types.js';
 import { AssetFactory } from 'test/factories/asset.factory.js';
+import { UserFactory } from 'test/factories/user.factory.js';
 import { authStub } from 'test/fixtures/auth.stub.js';
 import { systemConfigStub } from 'test/fixtures/system-config.stub.js';
 import { makeMockWatcher } from 'test/repositories/storage.repository.mock.js';
 import { factory, newDate, newUuid } from 'test/small.factory.js';
 import { ServiceMocks, makeStream, newTestService } from 'test/utils.js';
+
+/** An error of the file system, with its code */
+const fsError = (code: string) => Object.assign(new Error(`${code}: failed`), { code });
 
 async function* mockWalk() {
   // eslint-disable-next-line unicorn/no-useless-promise-resolve-reject
@@ -291,6 +295,41 @@ describe(LibraryService.name, () => {
       expect(isInLibrary('/import/RAW/photo.jpg')).toBe(false);
     });
 
+    it('should tell the admin, once a day, of an import path that cannot be read or is empty', async () => {
+      const library = factory.library({ name: 'NAS', importPaths: ['/mnt/nas', '/photos'] });
+      const asset = AssetFactory.create({ libraryId: library.id, isExternal: true });
+      const admin = UserFactory.create({ isAdmin: true });
+
+      mocks.library.get.mockResolvedValue(library);
+      mocks.asset.getLibraryAssetCount.mockResolvedValue(1);
+      mocks.asset.detectOfflineExternalAssets.mockResolvedValue(0);
+      mocks.library.streamAssetIds.mockReturnValue(makeStream([asset]));
+      mocks.storage.hasEntries.mockImplementation((folder) => Promise.resolve(folder === '/photos'));
+      mocks.user.getAdmin.mockResolvedValue(admin as never);
+      mocks.notification.create.mockResolvedValue({ id: 'n', createdAt: new Date() } as never);
+      mocks.systemMetadata.get.mockResolvedValue({});
+
+      await expect(sut.handleQueueSyncAssets({ id: library.id })).resolves.toBe(JobStatus.Success);
+
+      expect(mocks.notification.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          userId: admin.id,
+          description: expect.stringContaining('Library "NAS": /mnt/nas cannot be read or is empty.'),
+        }),
+      );
+      // the scan goes on: each batch tells apart what is gone from what is not reachable
+      expect(mocks.job.queue).toHaveBeenCalledWith(expect.objectContaining({ name: JobName.LibrarySyncAssets }));
+
+      const [, alerted] = mocks.systemMetadata.set.mock.calls[0] as [unknown, Record<string, string>];
+      mocks.notification.create.mockClear();
+      mocks.systemMetadata.get.mockResolvedValue(alerted);
+      mocks.library.streamAssetIds.mockReturnValue(makeStream([asset]));
+
+      await sut.handleQueueSyncAssets({ id: library.id });
+
+      expect(mocks.notification.create).not.toHaveBeenCalled();
+    });
+
     it('should not queue asset sync when every asset was offlined', async () => {
       const library = factory.library({ importPaths: ['/import/'] });
 
@@ -347,6 +386,43 @@ describe(LibraryService.name, () => {
     });
   });
 
+  describe('handleAssetRemoval', () => {
+    const library = factory.library({ importPaths: ['/mnt/nas'] });
+    const asset = AssetFactory.create({ libraryId: library.id, isExternal: true, originalPath: '/mnt/nas/a.jpg' });
+    const job: ILibraryFileJob = { libraryId: library.id, paths: [asset.originalPath] };
+
+    beforeEach(() => {
+      mocks.library.get.mockResolvedValue(library);
+      mocks.asset.getByLibraryIdAndOriginalPath.mockResolvedValue(asset as never);
+    });
+
+    it('should remove the asset of a file deleted', async () => {
+      mocks.storage.stat.mockRejectedValue(fsError('ENOENT'));
+
+      await expect(sut.handleAssetRemoval(job)).resolves.toBe(JobStatus.Success);
+
+      expect(mocks.asset.remove).toHaveBeenCalledWith(asset);
+    });
+
+    it('should keep the asset of a file gone with its storage (unmounted, disconnected)', async () => {
+      mocks.storage.stat.mockRejectedValue(fsError('ENOENT'));
+      mocks.storage.hasEntries.mockResolvedValue(false);
+
+      await sut.handleAssetRemoval(job);
+
+      expect(mocks.asset.remove).not.toHaveBeenCalled();
+    });
+
+    it('should keep the asset of a file that cannot be read, or is there again', async () => {
+      mocks.storage.stat.mockRejectedValueOnce(fsError('EIO')).mockResolvedValueOnce({} as Stats);
+
+      await sut.handleAssetRemoval(job);
+      await sut.handleAssetRemoval(job);
+
+      expect(mocks.asset.remove).not.toHaveBeenCalled();
+    });
+  });
+
   describe('handleSyncAssets', () => {
     it('should offline assets no longer on disk', async () => {
       const asset = AssetFactory.create({ libraryId: 'library-id', isExternal: true });
@@ -360,7 +436,7 @@ describe(LibraryService.name, () => {
       };
 
       mocks.assetJob.getForSyncAssets.mockResolvedValue([asset]);
-      mocks.storage.stat.mockRejectedValue(new Error('ENOENT, no such file or directory'));
+      mocks.storage.stat.mockRejectedValue(fsError('ENOENT'));
 
       await expect(sut.handleSyncAssets(mockAssetJob)).resolves.toBe(JobStatus.Success);
 
@@ -371,7 +447,11 @@ describe(LibraryService.name, () => {
     });
 
     it('should set assets deleted from disk as offline', async () => {
-      const asset = AssetFactory.create({ libraryId: 'library-id', isExternal: true });
+      const asset = AssetFactory.create({
+        libraryId: 'library-id',
+        isExternal: true,
+        originalPath: '/data/user2/photo.jpg',
+      });
       const mockAssetJob: ILibraryBulkIdsJob = {
         assetIds: [asset.id],
         libraryId: newUuid(),
@@ -382,15 +462,85 @@ describe(LibraryService.name, () => {
       };
 
       mocks.assetJob.getForSyncAssets.mockResolvedValue([asset]);
-      mocks.storage.stat.mockRejectedValue(new Error('Could not read file'));
+      mocks.storage.stat.mockRejectedValue(fsError('ENOENT'));
 
       await expect(sut.handleSyncAssets(mockAssetJob)).resolves.toBe(JobStatus.Success);
 
+      expect(mocks.storage.hasEntries).toHaveBeenCalledWith('/data/user2');
       expect(mocks.asset.updateAll).toHaveBeenCalledWith([asset.id], {
         isOffline: true,
         deletedAt: expect.anything(),
       });
     });
+
+    it('should leave assets as they are when their import path is gone or empty (storage not connected)', async () => {
+      const assets = [
+        AssetFactory.create({ isExternal: true, originalPath: '/mnt/nas/a.jpg' }),
+        AssetFactory.create({ isExternal: true, originalPath: '/mnt/nas/b.jpg' }),
+      ];
+      const mockAssetJob: ILibraryBulkIdsJob = {
+        assetIds: assets.map(({ id }) => id),
+        libraryId: newUuid(),
+        importPaths: ['/mnt/nas'],
+        exclusionPatterns: [],
+        totalAssets: 2,
+        progressCounter: 0,
+      };
+
+      mocks.assetJob.getForSyncAssets.mockResolvedValue(assets);
+      mocks.storage.stat.mockRejectedValue(fsError('ENOENT'));
+      mocks.storage.hasEntries.mockResolvedValue(false);
+
+      await expect(sut.handleSyncAssets(mockAssetJob)).resolves.toBe(JobStatus.Success);
+
+      // (once for the batch)
+      expect(mocks.storage.hasEntries).toHaveBeenCalledTimes(1);
+      expect(mocks.asset.updateAll).not.toHaveBeenCalled();
+    });
+
+    it('should tell import paths apart: only those of a storage not connected are left as they are', async () => {
+      const kept = AssetFactory.create({ isExternal: true, originalPath: '/mnt/nas/a.jpg' });
+      const gone = AssetFactory.create({ isExternal: true, originalPath: '/photos/b.jpg' });
+      const mockAssetJob: ILibraryBulkIdsJob = {
+        assetIds: [kept.id, gone.id],
+        libraryId: newUuid(),
+        importPaths: ['/mnt/nas', '/photos'],
+        exclusionPatterns: [],
+        totalAssets: 2,
+        progressCounter: 0,
+      };
+
+      mocks.assetJob.getForSyncAssets.mockResolvedValue([kept, gone]);
+      mocks.storage.stat.mockRejectedValue(fsError('ENOENT'));
+      mocks.storage.hasEntries.mockImplementation((folder) => Promise.resolve(folder === '/photos'));
+
+      await expect(sut.handleSyncAssets(mockAssetJob)).resolves.toBe(JobStatus.Success);
+
+      expect(mocks.asset.updateAll).toHaveBeenCalledTimes(1);
+      expect(mocks.asset.updateAll).toHaveBeenCalledWith([gone.id], { isOffline: true, deletedAt: expect.anything() });
+    });
+
+    it.each(['EIO', 'EACCES', 'ETIMEDOUT', 'EHOSTDOWN', 'ESTALE'])(
+      'should leave an asset as it is when its file cannot be read (%s), not being gone',
+      async (code) => {
+        const asset = AssetFactory.create({ isExternal: true, originalPath: '/data/user2/photo.jpg' });
+        const mockAssetJob: ILibraryBulkIdsJob = {
+          assetIds: [asset.id],
+          libraryId: newUuid(),
+          importPaths: ['/data/user2'],
+          exclusionPatterns: [],
+          totalAssets: 1,
+          progressCounter: 0,
+        };
+
+        mocks.assetJob.getForSyncAssets.mockResolvedValue([asset]);
+        mocks.storage.stat.mockRejectedValue(fsError(code));
+
+        await expect(sut.handleSyncAssets(mockAssetJob)).resolves.toBe(JobStatus.Success);
+
+        expect(mocks.asset.updateAll).not.toHaveBeenCalled();
+      },
+    );
 
     it('should do nothing with offline assets deleted from disk', async () => {
       const asset = AssetFactory.create({ isOffline: true, deletedAt: newDate() });

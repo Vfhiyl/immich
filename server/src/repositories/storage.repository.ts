@@ -92,6 +92,20 @@ export class StorageRepository {
     return fs.readdir(folder);
   }
 
+  /** Whether [folder] can be read and has anything in it (reading its first entry only) */
+  async hasEntries(folder: string): Promise<boolean> {
+    try {
+      const dir = await fs.opendir(folder);
+      try {
+        return (await dir.read()) !== null;
+      } finally {
+        await dir.close();
+      }
+    } catch {
+      return false;
+    }
+  }
+
   readdirWithTypes(folder: string): Promise<Dirent[]> {
     return fs.readdir(folder, { withFileTypes: true });
   }

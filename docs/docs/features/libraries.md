@@ -10,6 +10,14 @@ External libraries track assets stored in the filesystem outside of Immich. When
 
 If an external asset is deleted from disk, Immich will move it to trash on rescan. To restore the asset, you need to restore the original file. After 30 days the file will be removed from trash, and any changes to metadata within Immich will be lost.
 
+If the storage of an import path is not connected (a network share or a drive unmounted, or failing to read), its assets are left where they are instead: an import path that cannot be read or is empty is taken as not connected, and so is a file that cannot be read for another reason than not being there. The administrator is notified; once the storage is connected again, scan the library. Meanwhile the assets are shown from their thumbnails, and their originals cannot be opened.
+
+:::tip
+
+Make each network share or drive an import path of its own (its mount point), rather than a folder above it: when a share mounted inside an import path that has other files is not connected, its files look deleted, and their assets are moved to trash.
+
+:::
+
 :::caution
 
 If you add metadata to an external asset in any way (i.e. add it to an album or edit the description), that metadata is only stored inside Immich and will not be persisted to the external asset file. If you move an asset to another location within the library all such metadata will be lost upon rescan. This is because the asset is considered a new asset after the move. This is a known issue and will be fixed in a future release.

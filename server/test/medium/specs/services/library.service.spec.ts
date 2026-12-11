@@ -17,7 +17,10 @@ import { EventRepository } from 'src/repositories/event.repository.js';
 import { JobRepository } from 'src/repositories/job.repository.js';
 import { LibraryRepository } from 'src/repositories/library.repository.js';
 import { LoggingRepository } from 'src/repositories/logging.repository.js';
+import { NotificationRepository } from 'src/repositories/notification.repository.js';
 import { StorageRepository } from 'src/repositories/storage.repository.js';
+import { SystemMetadataRepository } from 'src/repositories/system-metadata.repository.js';
+import { UserRepository } from 'src/repositories/user.repository.js';
 import { WebsocketRepository } from 'src/repositories/websocket.repository.js';
 import { DB } from 'src/schema/index.js';
 import { LibraryService } from 'src/services/library.service.js';
@@ -54,6 +57,9 @@ class LibraryTestContext extends MediumTestContext<typeof LibraryService> {
         EventRepository,
         JobRepository,
         LoggingRepository,
+        NotificationRepository,
+        SystemMetadataRepository,
+        UserRepository,
         WebsocketRepository,
       ],
     });
@@ -64,6 +70,10 @@ class LibraryTestContext extends MediumTestContext<typeof LibraryService> {
 
     this.getMock(EventRepository).emit.mockResolvedValue();
     this.getMock(WebsocketRepository).serverSend.mockReturnValue();
+    this.getMock(WebsocketRepository).clientSend.mockReturnValue();
+    this.getMock(SystemMetadataRepository).get.mockResolvedValue(null);
+    this.getMock(SystemMetadataRepository).set.mockResolvedValue();
+    this.getMock(UserRepository).getAdmin.mockResolvedValue(undefined);
 
     this.metadataService = newMediumService(MetadataService, {
       database,
@@ -750,6 +760,8 @@ describe(LibraryService.name, () => {
       const { sut, ctx } = setup();
       const assetRepo = ctx.get(AssetRepository);
       const library = await ctx.createLibrary({ importPaths: [importPath] });
+      // the import path is there, with another file: this one is gone, not its storage
+      await createFile(join(importPath, 'other.png'));
       const { asset } = await ctx.newAsset({
         ownerId: library.ownerId,
         libraryId: library.id,
@@ -908,6 +920,8 @@ describe(LibraryService.name, () => {
       const { sut, ctx } = setup();
       const assetRepo = ctx.get(AssetRepository);
       const library = await ctx.createLibrary({ importPaths: [importPath] });
+      // the import path is there, with another file: this one is gone, not its storage
+      await createFile(join(importPath, 'other.png'));
       const { asset } = await ctx.newAsset({
         ownerId: library.ownerId,
         libraryId: library.id,
@@ -963,6 +977,80 @@ describe(LibraryService.name, () => {
       const updated = await assetRepo.getById(asset.id);
       expect(updated).toEqual(expect.objectContaining({ isOffline: false }));
       expect(updated?.deletedAt).toBeInstanceOf(Date);
+    });
+  });
+
+  describe('storage of an import path not connected', () => {
+    it('should leave the assets of a scan as they are while their storage is gone, and keep them once it is back', async () => {
+      const { ctx } = setup();
+      const mount = join(importRoot, 'nas');
+      const local = join(importRoot, 'local');
+      const library = await ctx.createLibrary({ importPaths: [mount, local] });
+      await createFile(join(mount, 'a.png'));
+      await createFile(join(mount, 'sub/b.png'));
+      await createFile(join(local, 'c.png'));
+      await createFile(join(local, 'd.png'));
+      await ctx.scan(library.id);
+      const all = [join(local, 'c.png'), join(local, 'd.png'), join(mount, 'a.png'), join(mount, 'sub/b.png')];
+      await expect(ctx.getAssetPaths(library.id)).resolves.toEqual(all);
+
+      // unmounted: its mount point left empty; a file of the other import path deleted
+      await rm(mount, { recursive: true });
+      await mkdir(mount);
+      await rm(join(local, 'd.png'));
+      await ctx.scan(library.id);
+
+      await expect(ctx.getAssetPaths(library.id)).resolves.toEqual([
+        join(local, 'c.png'),
+        join(mount, 'a.png'),
+        join(mount, 'sub/b.png'),
+      ]);
+
+      // gone altogether (not even a mount point)
+      await rm(mount, { recursive: true });
+      await ctx.scan(library.id);
+      await expect(ctx.getAssetPaths(library.id)).resolves.toHaveLength(3);
+
+      // back
+      await createFile(join(mount, 'a.png'));
+      await createFile(join(mount, 'sub/b.png'));
+      await ctx.scan(library.id);
+      await expect(ctx.getAssetPaths(library.id)).resolves.toHaveLength(3);
+    });
+
+    it('should tell the admin', async () => {
+      const { ctx } = setup();
+      const library = await ctx.createLibrary({ importPaths: [importPath] });
+      await createFile(join(importPath, 'a.png'));
+      await ctx.scan(library.id);
+      const admin = { id: newUuid() };
+      ctx.getMock(UserRepository).getAdmin.mockResolvedValue(admin as never);
+      ctx.getMock(NotificationRepository).create.mockResolvedValue({ id: newUuid(), createdAt: new Date() } as never);
+
+      await rm(importPath, { recursive: true });
+      await ctx.scan(library.id);
+
+      expect(ctx.getMock(NotificationRepository).create).toHaveBeenCalledWith(
+        expect.objectContaining({ userId: admin.id, description: expect.stringContaining(importPath) }),
+      );
+    });
+  });
+
+  describe('handleAssetRemoval', () => {
+    it('should remove the asset of a file deleted, but not of one gone with its storage', async () => {
+      const { sut, ctx } = setup();
+      const library = await ctx.createLibrary({ importPaths: [importPath] });
+      await createFile(join(importPath, 'a.png'));
+      await createFile(join(importPath, 'b.png'));
+      await ctx.scan(library.id);
+
+      await rm(join(importPath, 'a.png'));
+      await sut.handleAssetRemoval({ libraryId: library.id, paths: [join(importPath, 'a.png')] });
+      await expect(ctx.getAssetPaths(library.id)).resolves.toEqual([join(importPath, 'b.png')]);
+
+      await rm(importPath, { recursive: true });
+      await sut.handleAssetRemoval({ libraryId: library.id, paths: [join(importPath, 'b.png')] });
+      await expect(ctx.getAssetPaths(library.id)).resolves.toEqual([join(importPath, 'b.png')]);
     });
   });
 

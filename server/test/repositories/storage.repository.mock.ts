@@ -55,6 +55,7 @@ export const newStorageRepositoryMock = (): Mocked<RepositoryInterface<StorageRe
     readFile: vitest.fn(),
     readJsonFile: vitest.fn() as Mocked<StorageRepository>['readJsonFile'],
     readdirWithTypes: vitest.fn(),
+    hasEntries: vitest.fn().mockResolvedValue(true),
     createFile: vitest.fn(),
     createWriteStream: vitest.fn(),
     createOrOverwriteFile: vitest.fn(),
