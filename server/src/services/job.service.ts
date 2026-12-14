@@ -1,13 +1,27 @@
 import { BadRequestException, Injectable } from '@nestjs/common';
 import { serverVersion } from 'src/constants.js';
+import { StorageCore } from 'src/cores/storage.core.js';
 import { OnEvent } from 'src/decorators.js';
 import { mapAsset } from 'src/dtos/asset-response.dto.js';
 import { JobCreateDto } from 'src/dtos/job.dto.js';
-import { AssetType, AssetVisibility, IntegrityReport, JobName, JobStatus, ManualJobName, QueueName } from 'src/enum.js';
+import { mapNotification } from 'src/dtos/notification.dto.js';
+import {
+  AssetType,
+  AssetVisibility,
+  IntegrityReport,
+  JobName,
+  JobStatus,
+  ManualJobName,
+  NotificationLevel,
+  NotificationType,
+  QueueName,
+  SystemMetadataKey,
+} from 'src/enum.js';
 import { ArgsOf } from 'src/repositories/event.repository.js';
 import { BaseService } from 'src/services/base.service.js';
 import type { JobItem } from 'src/types.js';
 import { hexOrBufferToBase64 } from 'src/utils/bytes.js';
+import { DISK_RETRY_DELAY_MS } from 'src/utils/disk-admission.js';
 import { getTrackedAssetId } from 'src/utils/job-failure.js';
 import { classifyJobFailure } from 'src/utils/job-history.js';
 import {
@@ -16,8 +30,11 @@ import {
   JobRetryLater,
   getEnvironmentRetryDelay,
   getJobRetryData,
+  isDiskFull,
   isEnvironmentFailure,
 } from 'src/utils/job-retry.js';
+
+const DAY_MS = 24 * 60 * 60 * 1000;
 
 const asJobItem = (dto: JobCreateDto): JobItem => {
   switch (dto.name) {
@@ -141,6 +158,9 @@ export class JobService extends BaseService {
       if (assetId) {
         await this.jobFailureRepository.withdraw(job.name, assetId);
       }
+      if (failure instanceof JobRetryLater && failure.data.diskWaitingSince !== undefined) {
+        await this.alertDiskWait(failure).catch((error) => this.logger.warn(`Could not tell of the disk: ${error}`));
+      }
       throw failure;
     }
 
@@ -180,6 +200,14 @@ export class JobService extends BaseService {
     if (!isEnvironmentFailure(error)) {
       return error;
     }
+    // the disk full: what this job writes does not fit, what the next writes may (see admitDiskWrite), so its queue
+    // goes on; it waits until there is space, however long
+    if (isDiskFull(error)) {
+      this.logger.warn(`${job.name} could not run (${error.message}), trying again in 10 minutes`);
+      return new JobRetryLater(error.message, DISK_RETRY_DELAY_MS, {
+        diskWaitingSince: getJobRetryData()?.diskWaitingSince ?? Date.now(),
+      });
+    }
     const retries = getJobRetryData()?.environmentRetries ?? 0;
     if (retries >= ENVIRONMENT_RETRIES) {
       return new EnvironmentFailure(error);
@@ -190,6 +218,33 @@ export class JobService extends BaseService {
     );
     this.jobRepository.holdWorker(queueName, delay);
     return new JobRetryLater(error.message, delay, { environmentRetries: retries + 1 });
+  }
+
+  /**
+  Tell the admin, once a day at most, that jobs wait for space on the local disk: they wait as long as it takes, and
+  only the admin can make space (or store derived files on a storage backend)
+  */
+  private async alertDiskWait(failure: JobRetryLater, now = new Date()) {
+    const alerted = await this.systemMetadataRepository.get(SystemMetadataKey.DiskWaitAlert);
+    if (alerted && now.getTime() - Date.parse(alerted.notifiedAt) < DAY_MS) {
+      return;
+    }
+    await this.systemMetadataRepository.set(SystemMetadataKey.DiskWaitAlert, { notifiedAt: now.toISOString() });
+    const admin = await this.userRepository.getAdmin();
+    if (!admin) {
+      return;
+    }
+    const notification = await this.notificationRepository.create({
+      userId: admin.id,
+      type: NotificationType.SystemMessage,
+      level: NotificationLevel.Warning,
+      title: 'Jobs are waiting for disk space',
+      description:
+        `The local disk of the server (${StorageCore.getMediaLocation()}) has too little space left for some jobs ` +
+        `(${failure.message}). They are not failed: they try again every 10 minutes, and the others go on. Make space ` +
+        'on it, or store derived files (thumbnails, encoded videos) on a storage backend.',
+    });
+    this.websocketRepository.clientSend('on_notification', admin.id, mapNotification(notification));
   }
 
   /** Queue follow up jobs */

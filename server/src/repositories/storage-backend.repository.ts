@@ -4,8 +4,8 @@ import { Kysely, sql } from 'kysely';
 import { InjectKysely } from 'nestjs-kysely';
 import { randomUUID } from 'node:crypto';
 import { createReadStream, createWriteStream } from 'node:fs';
-import { link, mkdir, open, readFile, rm } from 'node:fs/promises';
-import { extname, join, resolve } from 'node:path';
+import { link, mkdir, open, readFile, rename, rm } from 'node:fs/promises';
+import { dirname, extname, join, resolve } from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { StorageCore, StorageLocation } from 'src/cores/storage.core.js';
@@ -27,6 +27,7 @@ import { DERIVED_CACHE_LIMITS, LOCAL_COPY_LIMITS, LocalCopies } from 'src/reposi
 import { LoggingRepository } from 'src/repositories/logging.repository.js';
 import { S3BlobStore, createS3Client, meterS3Client } from 'src/repositories/s3-blob-store.js';
 import { DB } from 'src/schema/index.js';
+import { admitDiskWrite } from 'src/utils/disk-admission.js';
 import { StorageMeter } from 'src/utils/storage-metering.js';
 
 /** A file as recorded in the database: its path, and its location once one has been recorded */
@@ -474,9 +475,23 @@ export class StorageBackendRepository {
       manifest,
       keepLocalCopy = false,
       cache = false,
-    }: StoreOptions & { keepLocalCopy?: boolean; cache?: boolean } = {},
+      atomic = false,
+    }: StoreOptions & { keepLocalCopy?: boolean; cache?: boolean; atomic?: boolean } = {},
   ): Promise<OutputFile> {
     const backendId = this.getBackendFor(role);
+    if (!backendId && atomic) {
+      // written beside the file, which it replaces once complete: an interrupted write leaves nothing, and an older
+      // file at the path stays until then
+      const temporary = join(dirname(path), `.${randomUUID()}.tmp${extname(path)}`);
+      return {
+        path: temporary,
+        commit: async () => {
+          await rename(temporary, path);
+          return { ...StorageCore.getStorageLocation(path), size: null, checksum: null, encryption: null };
+        },
+        [Symbol.asyncDispose]: () => rm(temporary, { force: true }),
+      };
+    }
     if (!backendId) {
       return {
         path,
@@ -616,11 +631,16 @@ export class StorageBackendRepository {
     return file.backendId !== null && file.key !== null && 'blob' in this.resolve({ path: '', ...file });
   }
 
-  /** Make a recorded file available on the local filesystem; files on local backends are used where they are */
-  async lease(file: RecordedFile): Promise<LocalFileLease> {
+  /**
+  Make a recorded file available on the local filesystem; files on local backends are used where they are. In a job,
+  waits for the space of the disk a download takes, and `extraBytes` the job is to write besides (see admitDiskWrite):
+  given back when the lease ends
+  */
+  async lease(file: RecordedFile, { extraBytes = 0 }: { extraBytes?: number } = {}): Promise<LocalFileLease> {
     const source = this.resolve(file);
     if ('path' in source) {
-      return { path: source.path, [Symbol.asyncDispose]: () => Promise.resolve() };
+      const admitted = await admitDiskWrite(extraBytes);
+      return { path: source.path, [Symbol.asyncDispose]: () => admitted[Symbol.asyncDispose]() };
     }
 
     // a file in the staging folder, removed when the lease ends: a link to the local copy if there is one, otherwise
@@ -634,15 +654,27 @@ export class StorageBackendRepository {
       (await this.getLocalCopies().linkTo(location, stagingPath)) ||
       (await this.getDerivedCache().linkTo(location, stagingPath))
     ) {
-      return { path: stagingPath, [Symbol.asyncDispose]: release };
+      // (a link takes no space)
+      const admitted = await this.admitOrRelease(extraBytes, release);
+      return {
+        path: stagingPath,
+        [Symbol.asyncDispose]: () => Promise.all([release(), admitted[Symbol.asyncDispose]()]).then(() => {}),
+      };
     }
 
+    let size = source.blob.expect?.size;
+    if (size === undefined) {
+      const head = await source.blob.store.head(source.blob.key);
+      size = head?.size ?? 0;
+    }
+    const admitted = await admitDiskWrite(size + extraBytes);
     try {
       await this.withReadRetries(file, async () => {
         await pipeline(await readBlob(source.blob), createWriteStream(stagingPath));
       });
     } catch (error) {
       await rm(stagingPath, { force: true });
+      await admitted[Symbol.asyncDispose]();
       throw error;
     }
 
@@ -655,7 +687,23 @@ export class StorageBackendRepository {
       }
     }
 
-    return { path: stagingPath, [Symbol.asyncDispose]: () => rm(stagingPath, { force: true }) };
+    return {
+      path: stagingPath,
+      [Symbol.asyncDispose]: async () => {
+        await rm(stagingPath, { force: true });
+        await admitted[Symbol.asyncDispose]();
+      },
+    };
+  }
+
+  /** Admits `bytes` to write (admitDiskWrite), else runs `release` (of what was prepared) before failing */
+  private async admitOrRelease(bytes: number, release: () => Promise<unknown>) {
+    try {
+      return await admitDiskWrite(bytes);
+    } catch (error) {
+      await release();
+      throw error;
+    }
   }
 
   /** What a file response sends: a local file (also a cached one), or a blob together with its logical path */

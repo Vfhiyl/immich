@@ -50,6 +50,7 @@ import type {
 import { getAssetFile, getDimensions } from 'src/utils/asset.util.js';
 import { tokenizeForSearch } from 'src/utils/database.js';
 import { DERIVED_MAX_RATIO, DERIVED_SIZE_RULE_VERSION } from 'src/utils/derived-size.js';
+import { estimateTranscodeOutput, retryLaterIfDiskFull } from 'src/utils/disk-admission.js';
 import { checkFaceVisibility, checkOcrVisibility } from 'src/utils/editor.js';
 import { JobRetryLater } from 'src/utils/job-retry.js';
 import { BaseConfig, ThumbnailConfig, getSoftwareToneMapper, setSoftwareToneMapper } from 'src/utils/media.js';
@@ -846,13 +847,24 @@ export class MediaService extends BaseService {
       AdmissionPriority.Background,
     );
 
-    // only fetch the original once it is certain to be transcoded
+    // only fetch the original once it is certain to be transcoded; with the space of the disk for it (a download)
+    // and for what is encoded (a job that does not fit is put back for later, without holding back the others)
+    const originalSize = Number(asset.originalFile?.size ?? 0) || (await this.localFileSize(asset.originalPath));
     await using original = await this.storageBackendRepository.lease(
       toRecordedFile(asset.originalPath, asset.originalFile),
+      {
+        extraBytes: estimateTranscodeOutput({
+          originalSize,
+          width: videoStream.width,
+          height: videoStream.height,
+          targetResolution: ffmpeg.targetResolution,
+        }),
+      },
     );
     const input = original.path;
-    // read in ranges while it is played, and too large for the cache
-    await using encoded = await this.createDerivedOutput(output, { cache: false });
+    // read in ranges while it is played, and too large for the cache; written beside a local encoded video it
+    // replaces, so that a failed encoding leaves the one there was
+    await using encoded = await this.createDerivedOutput(output, { cache: false, atomic: true });
 
     const command = BaseConfig.create(ffmpeg, this.videoInterfaces).getCommand(target, videoStream, audioStream);
     if (ffmpeg.accel === TranscodeHardwareAcceleration.Disabled) {
@@ -867,6 +879,11 @@ export class MediaService extends BaseService {
       await this.mediaRepository.transcode(input, encoded.path, command);
     } catch (error: any) {
       this.logger.error(`Error occurred during transcoding: ${error.message}`);
+      // (the disk filling up is not the video's failure: checked while what it wrote is still there)
+      const retry = await retryLaterIfDiskFull(error);
+      if (retry instanceof JobRetryLater) {
+        throw retry;
+      }
       if (ffmpeg.accel === TranscodeHardwareAcceleration.Disabled) {
         return JobStatus.Failed;
       }
@@ -888,7 +905,11 @@ export class MediaService extends BaseService {
         this.logger.error(`Retrying with ${ffmpeg.accel.toUpperCase()} acceleration disabled`);
         ffmpeg = { ...ffmpeg, accel: TranscodeHardwareAcceleration.Disabled };
         const command = BaseConfig.create(ffmpeg, this.videoInterfaces).getCommand(target, videoStream, audioStream);
-        await this.mediaRepository.transcode(input, encoded.path, command);
+        try {
+          await this.mediaRepository.transcode(input, encoded.path, command);
+        } catch (error: any) {
+          throw await retryLaterIfDiskFull(error);
+        }
       }
     }
 
@@ -912,6 +933,16 @@ export class MediaService extends BaseService {
     }
 
     return JobStatus.Success;
+  }
+
+  /** The size of a file on the local disk; 0 if it cannot be told (it is only estimated with) */
+  private async localFileSize(path: string) {
+    try {
+      const stat = await this.storageRepository.stat(path);
+      return stat?.size ?? 0;
+    } catch {
+      return 0;
+    }
   }
 
   private getTranscodeTarget(
@@ -1102,8 +1133,8 @@ export class MediaService extends BaseService {
   }
 
   /** Thumbnails and previews are cached locally, since they are read right after (by ML jobs) and served often */
-  private createDerivedOutput(path: string, { cache = true } = {}) {
-    return this.storageBackendRepository.createOutput(StorageBackendRole.Derived, path, { cache });
+  private createDerivedOutput(path: string, { cache = true, atomic = false } = {}) {
+    return this.storageBackendRepository.createOutput(StorageBackendRole.Derived, path, { cache, atomic });
   }
 
   private async generateEditedThumbnails(asset: ThumbnailAsset, config: SystemConfig, priority: AdmissionPriority) {

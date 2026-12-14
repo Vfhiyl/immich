@@ -8,6 +8,7 @@ import {
   withJobRetryData,
 } from 'src/utils/job-retry.js';
 import { AssetFactory } from 'test/factories/asset.factory.js';
+import { UserFactory } from 'test/factories/user.factory.js';
 import { newUuid } from 'test/small.factory.js';
 import { ServiceMocks, newTestService } from 'test/utils.js';
 
@@ -139,6 +140,50 @@ describe(JobService.name, () => {
       const last = await run(8);
       expect(last).toBeInstanceOf(EnvironmentFailure);
       expect(mocks.jobFailure.fail).not.toHaveBeenCalled();
+    });
+
+    it('should put a job back that filled the disk, alone: the next jobs of its queue may fit', async () => {
+      mocks.job.run.mockRejectedValue(
+        Object.assign(new Error('ENOSPC: no space left on device, write'), { code: 'ENOSPC' }),
+      );
+      mocks.systemMetadata.get.mockResolvedValue(null);
+      const job: JobItem = { name: JobName.AssetEncodeVideo, data: { id: 'asset-1' } };
+
+      const error = await sut.onJobRun(QueueName.VideoConversion, job).catch((error: unknown) => error);
+
+      expect(error).toBeInstanceOf(JobRetryLater);
+      expect(error).toMatchObject({ delayMs: 10 * 60_000, data: { diskWaitingSince: expect.any(Number) } });
+      expect(mocks.job.holdWorker).not.toHaveBeenCalled();
+      expect(mocks.jobFailure.fail).not.toHaveBeenCalled();
+    });
+
+    it('should tell the admin, once a day, that jobs wait for disk space', async () => {
+      const admin = UserFactory.create({ isAdmin: true });
+      mocks.user.getAdmin.mockResolvedValue(admin);
+      mocks.notification.create.mockResolvedValue({ id: 'n', createdAt: new Date() } as never);
+      mocks.systemMetadata.get.mockResolvedValue(null);
+      const retry = new JobRetryLater('Waiting for disk space: needs 2 GiB, 1 GiB can be used', 600_000, {
+        diskWaitingSince: 1,
+        diskNeeded: 2,
+      });
+      mocks.job.run.mockRejectedValue(retry);
+      const job: JobItem = { name: JobName.AssetEncodeVideo, data: { id: 'asset-1' } };
+
+      await expect(sut.onJobRun(QueueName.VideoConversion, job)).rejects.toBe(retry);
+
+      expect(mocks.notification.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          userId: admin.id,
+          title: 'Jobs are waiting for disk space',
+          description: expect.stringContaining('needs 2 GiB, 1 GiB can be used'),
+        }),
+      );
+      const [[, alerted]] = mocks.systemMetadata.set.mock.calls;
+      mocks.notification.create.mockClear();
+      mocks.systemMetadata.get.mockResolvedValue(alerted);
+
+      await expect(sut.onJobRun(QueueName.VideoConversion, job)).rejects.toBe(retry);
+      expect(mocks.notification.create).not.toHaveBeenCalled();
     });
 
     it('should count how jobs end for the history of jobs, not those put back to wait for memory', async () => {

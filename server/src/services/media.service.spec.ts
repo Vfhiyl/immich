@@ -31,6 +31,8 @@ import {
 } from 'src/enum.js';
 import { MediaService } from 'src/services/media.service.js';
 import type { AudioStreamInfo, Bitmap, JobCounts, RawImageInfo, VideoFormat, VideoStreamInfo } from 'src/types.js';
+import { localDiskAdmission } from 'src/utils/disk-admission.js';
+import { JobRetryLater, withJobRetryData } from 'src/utils/job-retry.js';
 import { setSoftwareToneMapper } from 'src/utils/media.js';
 import { AdmissionPriority } from 'src/utils/memory-admission.js';
 import { AssetFaceFactory } from 'test/factories/asset-face.factory.js';
@@ -62,6 +64,12 @@ describe(MediaService.name, () => {
 
   beforeEach(() => {
     ({ sut, mocks } = newTestService(MediaService));
+    // ffmpeg is not run here, so it writes nothing that could replace a file once complete: outputs are written in
+    // place (the replacing is tested with the storage backend repository)
+    const createOutput = mocks.storageBackend.createOutput.getMockImplementation()!;
+    mocks.storageBackend.createOutput.mockImplementation((role, path, options) =>
+      createOutput(role, path, { ...options, atomic: false }),
+    );
   });
 
   /** The filters of the preview of an HDR video */
@@ -805,6 +813,7 @@ describe(MediaService.name, () => {
       // thumbnails and previews are cached, since they are read right after and often
       expect(mocks.storageBackend.createOutput).toHaveBeenCalledWith(StorageBackendRole.Derived, expect.any(String), {
         cache: true,
+        atomic: false,
       });
       // thumbnails are the last step that reads the original of an image
       expect(mocks.storageBackend.dropLocalCopy).toHaveBeenCalledWith({
@@ -2932,22 +2941,59 @@ describe(MediaService.name, () => {
 
       await sut.handleVideoConversion({ id: 'video-id' });
 
-      expect(mocks.storageBackend.lease).toHaveBeenCalledWith({
-        path: '/original/path.ext',
-        backendId: 'host',
-        key: 'original/path.ext',
-        size: null,
-        checksum: null,
-        encryption: null,
-      });
+      expect(mocks.storageBackend.lease).toHaveBeenCalledWith(
+        {
+          path: '/original/path.ext',
+          backendId: 'host',
+          key: 'original/path.ext',
+          size: null,
+          checksum: null,
+          encryption: null,
+        },
+        // with the space for what is encoded (the size of the original is not recorded, nor read here)
+        { extraBytes: 0 },
+      );
       expect(mocks.media.transcode).toHaveBeenCalledWith('/staging/path.ext', expect.any(String), expect.any(Object));
       expect(release).toHaveBeenCalledOnce();
       // transcoding is the last step that reads the original of a video
       expect(mocks.storageBackend.dropLocalCopy).toHaveBeenCalledWith(asset.originalFile);
-      // encoded videos are too large for the cache of derived files
+      // encoded videos are too large for the cache of derived files; written beside a local one they replace
       expect(mocks.storageBackend.createOutput).toHaveBeenCalledWith(StorageBackendRole.Derived, expect.any(String), {
         cache: false,
+        atomic: true,
       });
+    });
+
+    it('should ask for the space of what is encoded, estimated from the original and the target resolution', async () => {
+      mocks.assetJob.getForVideoConversion.mockResolvedValue({
+        ...asset,
+        originalFile: { ...asset.originalFile!, size: 400_000_000 },
+        ...probeStub.multipleVideoStreams,
+      });
+      mocks.systemMetadata.get.mockResolvedValue({ ffmpeg: { targetResolution: '720' } });
+
+      await sut.handleVideoConversion({ id: 'video-id' });
+
+      // its short side (400 pixels) is below the target: not scaled down, as large as the original (see
+      // disk-admission.spec for the scaling)
+      const [[, options]] = mocks.storageBackend.lease.mock.calls;
+      expect(options).toEqual({ extraBytes: 400_000_000 });
+    });
+
+    it('should put a job back for later, not failed, when the disk filled up as it encoded', async () => {
+      mocks.assetJob.getForVideoConversion.mockResolvedValue({ ...asset, ...probeStub.multipleVideoStreams });
+      mocks.media.transcode.mockRejectedValue(new Error('ffmpeg exited with code 228: Conversion failed!'));
+      const isFull = vi.spyOn(localDiskAdmission, 'isFull').mockResolvedValue(true);
+
+      await expect(withJobRetryData({}, () => sut.handleVideoConversion({ id: 'video-id' }))).rejects.toBeInstanceOf(
+        JobRetryLater,
+      );
+
+      isFull.mockResolvedValue(false);
+      await expect(withJobRetryData({}, () => sut.handleVideoConversion({ id: 'video-id' }))).resolves.toBe(
+        JobStatus.Failed,
+      );
+      isFull.mockRestore();
     });
 
     it('should release the leased original when transcoding fails', async () => {

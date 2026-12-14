@@ -23,6 +23,12 @@ When the background work runs out of memory nevertheless (the kernel kills the b
 
 With the _threads_ of video transcoding set to 0 (automatic), ffmpeg uses as many threads as there are cores and as fit in the memory there is, each of them taking some memory for the frames it works on. ffmpeg decodes with as many threads as it encodes with (before, it decoded with one thread for each core, whatever the setting: a 4K video took 930 MB on 32 cores with 1 thread set).
 
+### Disk space of heavy work
+
+Jobs that write large files to the local disk start only when what they are estimated to write fits in the space of the disk of the media location, with a part of it kept free for the database and the system: a twentieth of the disk, at least 2 GiB and at most 20 GiB. Video transcoding is estimated to write the original it downloads from a [storage backend](/administration/storage-backends) (none for an original on the local disk) and the encoded video, as large as the original scaled down to the target resolution. The estimate is rough, but a job is never started when it is sure not to fit.
+
+A job that does not fit waits up to 30 seconds for others to end, then is put back in its queue for 10 minutes, without counting as a failure of its file; the queue is not paused, and the jobs after it that fit (smaller videos, thumbnails) run meanwhile, so that a large video does not hold back small files. A job that fails as the disk filled up nevertheless (ffmpeg writing more than estimated, or something else taking the space) is put back the same way. A video is encoded to a file of its own beside where it goes and moved there once done, so that a job that stops halfway does not leave a part of a video or remove the one encoded before. The admin gets a notification, at most once a day, when jobs wait for disk space.
+
 ## Split workers
 
 If you prefer to throttle or distribute the workers, you can do this using the [environment variables](/install/environment-variables) to specify which container should pick up which tasks.

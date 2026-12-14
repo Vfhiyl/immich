@@ -19,6 +19,10 @@ export class JobRetryLater extends Error {
 export interface JobRetryData {
   /** When it began to wait for the memory of its heavy work (see MediaRepository.admit) */
   admissionWaitingSince: number;
+  /** When it began to wait for space on the local disk (see admitDiskWrite) */
+  diskWaitingSince: number;
+  /** The space it waits for, in bytes: what it is estimated to write */
+  diskNeeded: number;
   /** The times in a row it failed because of the environment (see isEnvironmentFailure) */
   environmentRetries: number;
   /**
@@ -32,8 +36,9 @@ const context = new AsyncLocalStorage<Partial<JobRetryData>>();
 
 /** Runs a job with what it kept across the times it was put back (see getJobRetryData) */
 export const withJobRetryData = <T>(data: unknown, run: () => T): T => {
-  const { admissionWaitingSince, environmentRetries, machineLearningAlone } = (data ?? {}) as Partial<JobRetryData>;
-  return context.run({ admissionWaitingSince, environmentRetries, machineLearningAlone }, run);
+  const { admissionWaitingSince, diskWaitingSince, environmentRetries, machineLearningAlone } = (data ??
+    {}) as Partial<JobRetryData>;
+  return context.run({ admissionWaitingSince, diskWaitingSince, environmentRetries, machineLearningAlone }, run);
 };
 
 /** Of the job that runs, what it kept; undefined outside of a job (a request of the api) */
@@ -108,6 +113,18 @@ export const isEnvironmentFailure = (error: unknown): boolean => {
     // AWS SDK (S3) and Azure SDK errors
     const status = typeof statusCode === 'number' ? statusCode : $metadata?.httpStatusCode;
     if ((typeof status === 'number' && (status === 429 || status >= 500)) || $retryable) {
+      return true;
+    }
+    current = (current as { cause?: unknown }).cause;
+  }
+  return false;
+};
+
+/** Whether the error is that of a full disk (or quota), anywhere in its causes */
+export const isDiskFull = (error: unknown): boolean => {
+  for (let current = error, depth = 0; current && typeof current === 'object' && depth < 5; depth++) {
+    const { code } = current as { code?: unknown };
+    if (code === 'ENOSPC' || code === 'EDQUOT') {
       return true;
     }
     current = (current as { cause?: unknown }).cause;

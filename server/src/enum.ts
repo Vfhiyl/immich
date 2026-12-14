@@ -425,6 +425,7 @@ export enum SystemMetadataKey {
   JobHistoryAlerts = 'job-history-alerts',
   LibraryUnreachableAlerts = 'library-unreachable-alerts',
   DerivedMigrationReminder = 'derived-migration-reminder',
+  DiskWaitAlert = 'disk-wait-alert',
 }
 
 export enum UserMetadataKey {

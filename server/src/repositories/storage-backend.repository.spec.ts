@@ -2,7 +2,7 @@ import { Kysely } from 'kysely';
 import { createHash, randomBytes } from 'node:crypto';
 import fs from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { Readable } from 'node:stream';
 import { Mocked } from 'vitest';
 import { StorageCore } from 'src/cores/storage.core.js';
@@ -734,6 +734,32 @@ describe(StorageBackendRepository.name, () => {
           encrypted: false,
         },
       ]);
+
+    it('should write an atomic output beside its path, replacing the file there only once committed', async () => {
+      const path = join(directory, 'media', 'encoded-video', 'v.mp4');
+      await fs.mkdir(dirname(path), { recursive: true });
+      await fs.writeFile(path, 'the encoded video there was');
+
+      // a write that fails leaves the file there was, and nothing else
+      {
+        await using output = await sut.createOutput(StorageBackendRole.Derived, path, { atomic: true });
+        expect(output.path).not.toBe(path);
+        expect(output.path.endsWith('.mp4')).toBe(true);
+        await fs.writeFile(output.path, 'half');
+      }
+      await expect(fs.readdir(dirname(path))).resolves.toEqual(['v.mp4']);
+      await expect(fs.readFile(path, 'utf8')).resolves.toBe('the encoded video there was');
+
+      {
+        await using output = await sut.createOutput(StorageBackendRole.Derived, path, { atomic: true });
+        await fs.writeFile(output.path, 'the new one');
+        await expect(output.commit()).resolves.toEqual(
+          expect.objectContaining({ backendId: 'media', key: 'encoded-video/v.mp4' }),
+        );
+      }
+      await expect(fs.readdir(dirname(path))).resolves.toEqual(['v.mp4']);
+      await expect(fs.readFile(path, 'utf8')).resolves.toBe('the new one');
+    });
 
     it('should fail to store a file that is not there, without an error that nothing handles', async () => {
       configureDerived();
