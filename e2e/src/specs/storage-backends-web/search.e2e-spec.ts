@@ -76,12 +76,13 @@ test.describe('search in every way', () => {
     );
     [named, described] = ids;
     // one with the text in its file name; one about the text (the direction of the fake service's embeddings), the others
-    // about something else each; no bias, which the same embedding of every word of the bank would make the same
+    // about something else each, away from it (below the line of the model); no bias, which the same embedding of every
+    // word of the bank would make the same
     await environment.query(`update asset set "originalFileName" = 'kite festival.jpg' where id = $1`, [named]);
     await environment.query(
       `update smart_search set bias = 0, embedding = case when "assetId" = $1
          then (select array_agg(case when i = 97 then 1 else 0.01 end order by i) from generate_series(0, 511) i)::real[]::vector
-         else (select array_agg(case when i = 200 + n then 1 else 0 end order by i) from generate_series(0, 511) i)::real[]::vector
+         else (select array_agg(case when i = 200 + n then 1 else -0.05 end order by i) from generate_series(0, 511) i)::real[]::vector
        end
        from (select "assetId" as id, row_number() over (order by "assetId") as n from smart_search) numbered
        where numbered.id = smart_search."assetId"`,
@@ -118,6 +119,21 @@ test.describe('search in every way', () => {
     await expect(page).toHaveURL(new RegExp(`/search/photos/${named}`));
     await page.getByRole('button', { name: 'View next asset' }).click();
     await expect(page).toHaveURL(new RegExp(`/search/photos/${described}`));
+  });
+
+  test('shows the less relevant photos after them, on request', async ({ context, page }) => {
+    await signIn(context);
+    await page.goto(search('kite'));
+
+    const less = page.locator('section:has(> h2:text-is("Less like what you described"))');
+    await expect(page.locator(`[data-asset="${described}"]`)).toBeVisible();
+    await expect(less).toBeHidden();
+    await page.getByRole('button', { name: 'Show less relevant results' }).click();
+
+    // the other 10, once each, after those that match
+    await expect(less.locator('[data-asset]')).toHaveCount(10);
+    await expect(page.locator('[data-asset]')).toHaveCount(12);
+    await expect(page.getByRole('button', { name: 'Show less relevant results' })).toBeHidden();
   });
 
   test('shows only the photos with a quoted text', async ({ context, page }) => {

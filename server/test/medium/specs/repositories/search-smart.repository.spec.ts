@@ -2,7 +2,7 @@ import { Kysely, sql } from 'kysely';
 import { AssetVisibility, SearchMatch, VectorIndex } from 'src/enum.js';
 import { setVectorSearch } from 'src/repositories/database.repository.js';
 import { LoggingRepository } from 'src/repositories/logging.repository.js';
-import { SMART_SEARCH_CUTOFF, SearchRepository } from 'src/repositories/search.repository.js';
+import { SMART_SEARCH_LINES, SMART_SEARCH_MIXTURE, SearchRepository } from 'src/repositories/search.repository.js';
 import { DB } from 'src/schema/index.js';
 import { BaseService } from 'src/services/base.service.js';
 import { newMediumService } from 'test/medium.factory.js';
@@ -84,10 +84,17 @@ const near = (seed: number) => {
   const norm = Math.hypot(...mixed);
   return `[${mixed.map((value) => value / norm).join(',')}]`;
 };
-const search = (sut: SearchRepository, userId: string, query: string, cutOff: boolean) =>
+const search = (sut: SearchRepository, userId: string, query: string, cutOff: boolean, embeddingModel?: string) =>
   sut.searchSmart(
     { page: 1, size: 250 },
-    { userIds: [userId], embedding: query, visibility: AssetVisibility.Timeline, withExif: true, cutOff },
+    {
+      userIds: [userId],
+      embedding: query,
+      visibility: AssetVisibility.Timeline,
+      withExif: true,
+      cutOff,
+      embeddingModel,
+    },
   );
 
 describe('searches by vector', () => {
@@ -172,14 +179,31 @@ describe('smart search', () => {
 
     it('should take the spread of a large library from a random sample of it', async () => {
       const { user, sut } = await setup(2030, (index) => (index < 30 ? near(index + 1) : embedding(index + 1000)));
-      const sample = SMART_SEARCH_CUTOFF.sample;
-      SMART_SEARCH_CUTOFF.sample = 300;
+      const sample = SMART_SEARCH_MIXTURE.sample;
+      SMART_SEARCH_MIXTURE.sample = 300;
       try {
         const page = await search(sut, user.id, embedding(QUERY), true);
         expect(page.items.length).toBeGreaterThanOrEqual(30);
         expect(page.items.length).toBeLessThan(60);
       } finally {
-        SMART_SEARCH_CUTOFF.sample = sample;
+        SMART_SEARCH_MIXTURE.sample = sample;
+      }
+    }, 180_000);
+
+    it('should show the photos a text is about by the line of its model, however many of the library they are', async () => {
+      // half of the library is of the query: they do not stand out of it
+      const { user, sut } = await setup(400, (index) => (index < 200 ? near(index + 1) : embedding(index + 1000)));
+      SMART_SEARCH_LINES['test model'] = 0.5;
+      try {
+        const byLine = await search(sut, user.id, embedding(QUERY), true, 'test model');
+        expect(byLine.items).toHaveLength(200);
+        expect(byLine.hasNextPage).toBe(false);
+
+        // a model not measured: those the query is not about, told apart (3 deviations above the mean of all: none)
+        const byMixture = await search(sut, user.id, embedding(QUERY), true, 'another model');
+        expect(byMixture.items).toHaveLength(200);
+      } finally {
+        delete SMART_SEARCH_LINES['test model'];
       }
     }, 180_000);
 
@@ -195,13 +219,13 @@ describe('smart search', () => {
   });
 
   describe('photos that come up for any query (hubs)', () => {
-    // a bank of 8 words, and a photo as similar to each of them as to the query (a card of a big word is to any short
-    // query): 0.58 to the query, far above the cut-off, and 0.29 to each word
+    // a bank of 8 words, and a photo about as similar to each of them as to the query (a card of a big word is to any
+    // short query): 0.45 to the query, far above the line, and 0.32 to each word (0.06 once its bias is taken off)
     const BANK = Array.from({ length: 8 }, (_, index) => embedding(500_000 + index));
     const hub = () => {
       const vectors = [embedding(QUERY), ...BANK].map((vector) => JSON.parse(vector) as number[]);
       const mixed = vectors[0].map(
-        (value, index) => value + 0.5 * vectors.slice(1).reduce((sum, v) => sum + v[index], 0),
+        (value, index) => value + 0.7 * vectors.slice(1).reduce((sum, v) => sum + v[index], 0),
       );
       const norm = Math.hypot(...mixed);
       return `[${mixed.map((value) => value / norm).join(',')}]`;
@@ -238,7 +262,7 @@ describe('smart search', () => {
         .select('bias')
         .where('assetId', '=', id)
         .executeTakeFirstOrThrow();
-      expect(bias).toBeCloseTo(0.29, 1);
+      expect(bias).toBeCloseTo(0.32, 1);
 
       const after = await search(sut, user.id, embedding(QUERY), true);
       expect(after.items.map((item) => item.id)).not.toContain(id);
@@ -296,12 +320,15 @@ const kiteLibrary = async () => {
     .execute();
   const [visual0, visual1, visual2] = ids.slice(0, 3).map(({ assetId }) => assetId);
   const others = ids.slice(-4).map(({ assetId }) => assetId);
+  const partly = ids.at(-5)!.assetId;
   await db
     .insertInto('ocr_search')
     .values([
       { assetId: visual0, text: 'a red kite festival' },
       { assetId: others[0], text: 'kite' },
       { assetId: others[1], text: 'shop opening hours' },
+      // (only in part: "kites" for "kite")
+      { assetId: partly, text: 'kites for sale' },
     ])
     .execute();
   await db
@@ -315,9 +342,15 @@ const kiteLibrary = async () => {
     .where('assetId', 'in', [visual2, others[3]])
     .execute();
   const text = [visual0, visual1, visual2, others[0], others[2], others[3]];
-  return { user, sut, text };
+  return { user, sut, text, partly };
 };
-const searchKite = (sut: SearchRepository, userId: string, page: number, size: number, withEmbedding = true) =>
+const searchKite = (
+  sut: SearchRepository,
+  userId: string,
+  page: number,
+  size: number,
+  { withEmbedding = true, lessRelevant = false } = {},
+) =>
   sut.searchAll(
     { page, size },
     {
@@ -326,12 +359,13 @@ const searchKite = (sut: SearchRepository, userId: string, page: number, size: n
       embedding: withEmbedding ? embedding(QUERY) : undefined,
       visibility: AssetVisibility.Timeline,
       withExif: true,
+      lessRelevant,
     },
   );
 
 describe('search in every way', () => {
   it('should show the photos with the text first, then those the text describes, apart', async () => {
-    const { user, sut, text } = await kiteLibrary();
+    const { user, sut, text, partly } = await kiteLibrary();
 
     const result = await searchKite(sut, user.id, 1, 250);
 
@@ -343,37 +377,64 @@ describe('search in every way', () => {
     expect(new Set(result.items.map(({ id }) => id)).size).toBe(result.items.length);
     expect(result.hasNextPage).toBe(false);
     expect(result.items[0].exifInfo).toBeDefined();
+    // the photo with only some of the text, and the rest of the library, on request
+    expect(result.items.map(({ id }) => id)).not.toContain(partly);
+    expect(result.lessRelevant).toBe(true);
+  }, 180_000);
+
+  it('should show the less relevant photos after, on request: some of the text, then the rest by smart search', async () => {
+    const { user, sut, text, partly } = await kiteLibrary();
+
+    const result = await searchKite(sut, user.id, 1, 1000, { lessRelevant: true });
+    const [contains, visual, partial, rest] = result.sections;
+
+    expect(contains).toEqual({ match: SearchMatch.Text, count: 6 });
+    expect(visual.match).toBe(SearchMatch.Visual);
+    expect(partial).toEqual({ match: SearchMatch.PartialText, count: 1 });
+    expect(result.items[6 + visual.count].id).toBe(partly);
+    expect(rest).toEqual({ match: SearchMatch.LessVisual, count: 1000 - 6 - visual.count - 1 });
+    expect(new Set(result.items.slice(0, 6).map(({ id }) => id))).toEqual(new Set(text));
+    expect(new Set(result.items.map(({ id }) => id)).size).toBe(1000);
+    expect(result.hasNextPage).toBe(true);
+    expect(result.lessRelevant).toBe(false);
   }, 180_000);
 
   it('should show only the photos with the text without an embedding (a quoted text)', async () => {
     const { user, sut, text } = await kiteLibrary();
 
-    const result = await searchKite(sut, user.id, 1, 250, false);
+    const result = await searchKite(sut, user.id, 1, 250, { withEmbedding: false });
 
     expect(result.sections).toEqual([{ match: SearchMatch.Text, count: 6 }]);
     expect(new Set(result.items.map(({ id }) => id))).toEqual(new Set(text));
+    expect(result.lessRelevant).toBe(true);
   }, 180_000);
 
-  it('should show the same photos and sections page by page as at once', async () => {
-    const { user, sut } = await kiteLibrary();
-    const byPage = async (size: number) => {
-      const ids: string[] = [];
-      const sections = new Map<SearchMatch, number>();
-      for (let page = 1; ; page++) {
-        const result = await searchKite(sut, user.id, page, size);
-        ids.push(...result.items.map(({ id }) => id));
-        for (const { match, count } of result.sections) {
-          sections.set(match, (sections.get(match) ?? 0) + count);
+  it.each([false, true])(
+    'should show the same photos and sections page by page as at once (less relevant: %s)',
+    async (lessRelevant) => {
+      const { user, sut } = await kiteLibrary();
+      const byPage = async (size: number) => {
+        const ids: string[] = [];
+        const sections = new Map<SearchMatch, number>();
+        for (let page = 1; ; page++) {
+          const result = await searchKite(sut, user.id, page, size, { lessRelevant });
+          ids.push(...result.items.map(({ id }) => id));
+          for (const { match, count } of result.sections) {
+            sections.set(match, (sections.get(match) ?? 0) + count);
+          }
+          if (!result.hasNextPage) {
+            return { ids, sections };
+          }
         }
-        if (!result.hasNextPage) {
-          return { ids, sections };
-        }
+      };
+
+      const atOnce = await byPage(1000);
+      expect(new Set(atOnce.ids).size).toBe(atOnce.ids.length);
+      expect(atOnce.ids.length).toBe(lessRelevant ? 2030 : 6 + atOnce.sections.get(SearchMatch.Visual)!);
+      for (const size of lessRelevant ? [97, 250] : [4, 6, 7]) {
+        expect(await byPage(size)).toEqual(atOnce);
       }
-    };
-
-    const atOnce = await byPage(250);
-    expect(await byPage(4)).toEqual(atOnce);
-    expect(await byPage(6)).toEqual(atOnce);
-    expect(await byPage(7)).toEqual(atOnce);
-  }, 180_000);
+    },
+    600_000,
+  );
 });

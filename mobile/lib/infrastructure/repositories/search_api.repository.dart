@@ -128,8 +128,9 @@ class SearchApiRepository extends ApiRepository {
   }
 
   /// The assets with the text of `filter.all` in them, in their file name or description, then those it describes (if
-  /// smart search is on), in sections
-  Future<SearchAllResponseDto?> searchAll(SearchFilter filter, int page) {
+  /// smart search is on), in sections; then, `lessRelevant`, those with only some of its words and the rest by smart
+  /// search
+  Future<SearchAllResponseDto?> searchAll(SearchFilter filter, int page, {bool lessRelevant = false}) {
     AssetTypeEnum? type;
     if (filter.mediaType.index == AssetType.image.index) {
       type = AssetTypeEnum.IMAGE;
@@ -140,6 +141,7 @@ class SearchApiRepository extends ApiRepository {
     return _api.searchAll(
       SearchAllDto(
         query: filter.all!,
+        lessRelevant: lessRelevant ? const Optional.present(true) : const Optional.absent(),
         language: filter.language == null ? const Optional.absent() : Optional.present(filter.language),
         country: filter.location.country == null ? const Optional.absent() : Optional.present(filter.location.country),
         state: filter.location.state == null ? const Optional.absent() : Optional.present(filter.location.state),

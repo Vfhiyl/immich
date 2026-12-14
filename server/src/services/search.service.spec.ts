@@ -301,6 +301,7 @@ describe(SearchService.name, () => {
         hasNextPage: true,
         items: [],
         sections: [{ match: SearchMatch.Text, count: 0 }],
+        lessRelevant: false,
       });
       mocks.machineLearning.encodeText.mockResolvedValue('[1, 2, 3]');
     });
@@ -385,8 +386,9 @@ describe(SearchService.name, () => {
           userIds: [authStub.user1.user.id],
           viewingUserId: authStub.user1.user.id,
           visibility: 'not-locked',
-          // the photos the text is about, not all of them
+          // the photos the text is about, not all of them, by the line of the model searched
           cutOff: true,
+          embeddingModel: 'ViT-B-32__openai',
         },
       );
     });

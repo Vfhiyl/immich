@@ -32,7 +32,10 @@ class SearchState {
   final int? nextPage;
   final bool isLoading;
 
-  const SearchState({this.assets = const [], this.nextPage = 1, this.isLoading = false});
+  /// less relevant assets follow these, to be asked for (PaginatedSearchNotifier.showLessRelevant)
+  final bool hasLessRelevant;
+
+  const SearchState({this.assets = const [], this.nextPage = 1, this.isLoading = false, this.hasLessRelevant = false});
 }
 
 final paginatedSearchProvider = StateNotifierProvider<PaginatedSearchNotifier, SearchState>(
@@ -63,6 +66,12 @@ class PaginatedSearchNotifier extends StateNotifier<SearchState> {
   List<SearchSection?> _sections = const [];
   List<Bucket> _buckets = const [];
   int? _nextPage = 1;
+  // a search in every way: whether its less relevant assets are asked for, whether there are any to ask for (told on
+  // its last page), that page and how many of its assets are shown (asked again with them, after those)
+  bool _lessRelevant = false;
+  bool _hasLessRelevant = false;
+  int _lastPage = 1;
+  int _lastShown = 0;
 
   /// assets of a page (the server's default if null)
   final int? pageSize;
@@ -85,27 +94,45 @@ class PaginatedSearchNotifier extends StateNotifier<SearchState> {
       return;
     }
 
-    state = SearchState(assets: state.assets, nextPage: state.nextPage, isLoading: true);
+    final page = state.nextPage!;
+    state = SearchState(assets: state.assets, nextPage: page, isLoading: true, hasLessRelevant: state.hasLessRelevant);
 
-    final result = await _searchService.search(filter, state.nextPage!, size: pageSize);
+    final result = await _searchService.search(filter, page, size: pageSize, lessRelevant: _lessRelevant);
 
     if (!mounted) {
       return;
     }
 
     if (result == null) {
-      state = SearchState(assets: state.assets, nextPage: state.nextPage);
+      state = SearchState(assets: state.assets, nextPage: page, hasLessRelevant: state.hasLessRelevant);
       return;
     }
 
-    _results = [..._results, ...result.assets];
-    _sections = [
-      ..._sections,
+    // (those of the page shown already: of the last page of those that match, before the less relevant)
+    final skip = page == _lastPage ? _lastShown : 0;
+    final sections = <SearchSection?>[
       if (result.sections.isEmpty) ...List.filled(result.assets.length, null),
       for (final (section, count) in result.sections) ...List.filled(count, section),
     ];
+    _results = [..._results, ...result.assets.skip(skip)];
+    _sections = [..._sections, ...sections.skip(skip)];
+    _lastPage = page;
+    _lastShown = result.assets.length;
+    _hasLessRelevant = result.lessRelevant && !_lessRelevant;
     _nextPage = result.nextPage;
     _watchDeletedIds(filter.display.isArchive ? AssetVisibility.archive : AssetVisibility.timeline);
+  }
+
+  /// The less relevant assets of a search in every way, after those shown: from the last page again, with them
+  Future<void> showLessRelevant(SearchFilter filter) async {
+    if (state.isLoading || !_hasLessRelevant) {
+      return;
+    }
+    _lessRelevant = true;
+    _hasLessRelevant = false;
+    _nextPage = _lastPage;
+    state = SearchState(assets: state.assets, nextPage: _lastPage);
+    await search(filter);
   }
 
   void clear() {
@@ -114,6 +141,10 @@ class PaginatedSearchNotifier extends StateNotifier<SearchState> {
     _results = const [];
     _sections = const [];
     _nextPage = 1;
+    _lessRelevant = false;
+    _hasLessRelevant = false;
+    _lastPage = 1;
+    _lastShown = 0;
     _emit(const {});
   }
 
@@ -173,7 +204,7 @@ class PaginatedSearchNotifier extends StateNotifier<SearchState> {
     }
 
     _buckets = buckets;
-    state = SearchState(assets: visible, nextPage: _nextPage);
+    state = SearchState(assets: visible, nextPage: _nextPage, hasLessRelevant: _hasLessRelevant);
     _bucketsController.add(buckets);
   }
 

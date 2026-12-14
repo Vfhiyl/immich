@@ -2996,6 +2996,8 @@ export type SearchAllDto = {
     language?: string;
     /** Filter by lens model */
     lensModel?: string | null;
+    /** Also the less relevant assets, after those that match: with only some of the words of the text in them, then the rest by smart search */
+    lessRelevant?: boolean;
     /** Library ID to filter by */
     libraryId?: string | null;
     /** Filter by camera make */
@@ -3076,6 +3078,8 @@ export type SearchSectionDto = {
 export type SearchAllResponseDto = {
     albums: SearchAlbumResponseDto;
     assets: SearchAssetResponseDto;
+    /** Whether less relevant assets follow the last page, which a search with lessRelevant gets too */
+    lessRelevant: boolean;
     /** The sections of the assets of this page, in their order */
     sections: SearchSectionDto[];
 };
@@ -10170,7 +10174,9 @@ export enum JobName {
 }
 export enum SearchMatch {
     Text = "text",
-    Visual = "visual"
+    Visual = "visual",
+    PartialText = "partial-text",
+    LessVisual = "less-visual"
 }
 export enum SearchOrderField {
     FileCreatedAt = "fileCreatedAt",

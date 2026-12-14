@@ -66,6 +66,43 @@ void main() {
     expect(sut.state.nextPage, isNull);
   });
 
+  test('asks for the less relevant assets after those that match, from the last page, once', () async {
+    when(() => searchService.search(any(), 1)).thenAnswer(
+      (_) async =>
+          SearchResult(assets: assets.sublist(0, 2), sections: const [(SearchSection.text, 2)], lessRelevant: true),
+    );
+    // (the same page with the less relevant ones: those shown first)
+    when(() => searchService.search(any(), 1, lessRelevant: true)).thenAnswer(
+      (_) async => SearchResult(
+        assets: assets.sublist(0, 4),
+        nextPage: 2,
+        sections: const [(SearchSection.text, 2), (SearchSection.partialText, 1), (SearchSection.lessVisual, 1)],
+      ),
+    );
+
+    await sut.search(filter);
+    await Future<void>.delayed(Duration.zero);
+    expect(sut.state.nextPage, isNull);
+    expect(sut.state.hasLessRelevant, isTrue);
+
+    await sut.showLessRelevant(filter);
+    await Future<void>.delayed(Duration.zero);
+
+    expect(sut.state.assets.map((asset) => (asset as RemoteAsset).id), ['asset-0', 'asset-1', 'asset-2', 'asset-3']);
+    expect(sut.currentBuckets, const [
+      SectionBucket(section: SearchSection.text, assetCount: 2),
+      SectionBucket(section: SearchSection.partialText, assetCount: 1),
+      SectionBucket(section: SearchSection.lessVisual, assetCount: 1),
+    ]);
+    expect(sut.state.hasLessRelevant, isFalse);
+    expect(sut.state.nextPage, 2);
+
+    // a new search does not ask for them
+    sut.clear();
+    await sut.search(filter);
+    verify(() => searchService.search(any(), 1)).called(2);
+  });
+
   test('keeps one bucket for the other searches, and drops deleted assets from their section', () async {
     when(() => searchService.search(any(), 1)).thenAnswer(
       (_) async => SearchResult(assets: assets, sections: const [(SearchSection.text, 2), (SearchSection.visual, 3)]),

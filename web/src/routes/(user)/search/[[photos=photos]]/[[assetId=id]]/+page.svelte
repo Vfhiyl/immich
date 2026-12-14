@@ -43,7 +43,7 @@
     type SearchSectionDto,
     type SmartSearchDto,
   } from '@immich/sdk';
-  import { ActionButton, CommandPaletteDefaultProvider, Icon, IconButton, LoadingSpinner } from '@immich/ui';
+  import { ActionButton, Button, CommandPaletteDefaultProvider, Icon, IconButton, LoadingSpinner } from '@immich/ui';
   import { mdiArrowLeft, mdiClose, mdiDotsVertical, mdiImageOffOutline, mdiSelectAll } from '@mdi/js';
   import { onMount, tick, untrack } from 'svelte';
   import { t } from 'svelte-i18n';
@@ -62,6 +62,11 @@
   let previousRoute = $state<string>(Route.explore());
 
   let nextPage = $state(1);
+  // a search in every way: whether its less relevant photos are asked for, whether there are any to ask for (told on
+  // its last page), and that page and how many photos of it are shown (asked again with them, after those)
+  let lessRelevant = $state(false);
+  let hasLessRelevant = $state(false);
+  let lastPage = { page: 1, shown: 0 };
   let searchResultAlbums: AlbumResponseDto[] = $state([]);
   // the photos found, in sections of how they match the text of a search in every way (one section without a match
   // for the other searches)
@@ -76,14 +81,20 @@
     }
   };
 
-  /** Adds the assets of a page, `matches` the sections they are in, in order (none: one section) */
-  const addAssets = (assets: AssetResponseDto[], matches: SearchSectionDto[] = []) => {
+  /**
+  Adds the assets of a page, `matches` the sections they are in, in order (none: one section), but the first `skip`
+  (shown already)
+  */
+  const addAssets = (assets: AssetResponseDto[], matches: SearchSectionDto[] = [], skip = 0) => {
     const runs = matches.length > 0 ? matches : [{ match: undefined, count: assets.length }];
     let start = 0;
     for (const { match, count } of runs) {
       const last = sections.at(-1);
-      const added = assets.slice(start, start + count);
+      const added = assets.slice(Math.max(start, skip), start + count);
       start += count;
+      if (added.length === 0) {
+        continue;
+      }
       if (last && last.match === match) {
         last.assets.push(...added);
       } else {
@@ -154,6 +165,9 @@
 
   async function onSearchQueryUpdate() {
     nextPage = 1;
+    lessRelevant = false;
+    hasLessRelevant = false;
+    lastPage = { page: 1, shown: 0 };
     sections = [];
     searchResultAlbums = [];
     await loadNextPage(true);
@@ -171,6 +185,8 @@
       withExif: true,
       ...terms,
     };
+    // (the photos of this page shown already: of the last page of the photos that match, before the less relevant)
+    const skip = nextPage === lastPage.page ? lastPage.shown : 0;
 
     try {
       const { all, ...rest } = searchDto;
@@ -178,10 +194,11 @@
       let response: SearchResponseDto;
       if (all) {
         const found = await searchAll({
-          searchAllDto: { visibility: AssetVisibility.Timeline, ...rest, query: all, language: $lang },
+          searchAllDto: { visibility: AssetVisibility.Timeline, ...rest, query: all, language: $lang, lessRelevant },
         });
         response = found;
         matches = found.sections;
+        hasLessRelevant = found.lessRelevant;
       } else if (('query' in rest || 'queryAssetId' in rest) && config.machineLearning.clip.enabled) {
         response = await searchSmart({
           smartSearchDto: { visibility: AssetVisibility.Timeline, ...rest, language: $lang },
@@ -192,8 +209,9 @@
 
       const { albums, assets } = response;
       searchResultAlbums.push(...albums.items);
-      addAssets(assets.items, matches);
+      addAssets(assets.items, matches, skip);
 
+      lastPage = { page: nextPage, shown: assets.items.length };
       nextPage = Number(assets.nextPage) || 0;
     } catch (error) {
       handleError(error, $t('loading_search_results_failed'));
@@ -201,6 +219,21 @@
       isLoading = false;
     }
   };
+
+  /** The less relevant photos of a search in every way, after those shown: from the last page again, with them */
+  const showLessRelevant = async () => {
+    lessRelevant = true;
+    hasLessRelevant = false;
+    nextPage = lastPage.page;
+    await loadNextPage(true);
+  };
+
+  const sectionTitles: Record<SearchMatch, string> = $derived({
+    [SearchMatch.Text]: $t('search_section_text'),
+    [SearchMatch.Visual]: $t('search_section_visual'),
+    [SearchMatch.PartialText]: $t('search_section_partial_text'),
+    [SearchMatch.LessVisual]: $t('search_section_less_visual'),
+  });
 
   function getHumanReadableDate(dateString: string) {
     const date = parseUtcDate(dateString).startOf('day');
@@ -377,7 +410,7 @@
           <section bind:this={sectionElements[index]}>
             {#if section.match}
               <h2 class="mt-4 mb-3 text-sm font-medium text-gray-600 dark:text-gray-300">
-                {section.match === SearchMatch.Text ? $t('search_section_text') : $t('search_section_visual')}
+                {sectionTitles[section.match]}
               </h2>
             {/if}
             <GalleryViewer
@@ -408,6 +441,12 @@
     {#if isLoading}
       <div class="flex items-center justify-center py-16">
         <LoadingSpinner size="giant" />
+      </div>
+    {:else if hasLessRelevant && !nextPage}
+      <div class="flex justify-center py-8">
+        <Button shape="round" color="secondary" size="small" onclick={() => handlePromiseError(showLessRelevant())}>
+          {$t('search_show_less_relevant')}
+        </Button>
       </div>
     {/if}
   </section>

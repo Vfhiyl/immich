@@ -1494,4 +1494,8 @@ export enum SearchMatch {
   Text = 'text',
   /** the photo shows what the text describes (smart search) */
   Visual = 'visual',
+  /** some of the words of the text are in the photo, not all (less relevant) */
+  PartialText = 'partial-text',
+  /** the photo is less like what the text describes than those that match it (less relevant) */
+  LessVisual = 'less-visual',
 }

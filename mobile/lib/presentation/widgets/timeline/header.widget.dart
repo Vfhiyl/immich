@@ -55,6 +55,8 @@ class TimelineHeader extends HookWidget {
               Text(switch (section.section) {
                 SearchSection.text => context.t.search_section_text,
                 SearchSection.visual => context.t.search_section_visual,
+                SearchSection.partialText => context.t.search_section_partial_text,
+                SearchSection.lessVisual => context.t.search_section_less_visual,
               }, style: context.textTheme.labelLarge?.copyWith(fontSize: 15)),
               const Spacer(),
               _BulkSelectIconButton(bucket: bucket, assetOffset: assetOffset),

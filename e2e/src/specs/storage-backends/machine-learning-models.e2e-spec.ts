@@ -36,11 +36,12 @@ describe('models of machine learning', () => {
     const { body } = await api.json<{ tasks: TaskModels[] }>('/admin/machine-learning/models');
     return body.tasks.find(({ task }) => task === 'clip')!;
   };
-  // the server keeps the embeddings of queries: another query is encoded again
+  // the server keeps the embeddings of queries: another query is encoded again. Every photo with an embedding of the
+  // model searched, whatever the line of the model (the less relevant ones too): every embedding here is the same
   const search = async (query = 'rocks') => {
-    const { body } = await api.json<{ assets: { items: Array<{ id: string }> } }>('/search/smart', {
+    const { body } = await api.json<{ assets: { items: Array<{ id: string }> } }>('/search/all', {
       method: 'POST',
-      body: { query },
+      body: { query, lessRelevant: true },
     });
     return body.assets.items.map(({ id }) => id).toSorted(byId);
   };

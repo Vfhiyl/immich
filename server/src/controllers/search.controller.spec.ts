@@ -166,6 +166,7 @@ describe(SearchController.name, () => {
           albums: { total: 0, count: 0, items: [], facets: [] },
           assets: { total: 0, count: 0, items: [], facets: [], nextPage: null, nextCursor: null },
           sections: [],
+          lessRelevant: false,
         });
         const { status } = await request(ctx.getHttpServer()).post('/search/all').send({ query: 'kite' });
         expect(status).toBe(200);

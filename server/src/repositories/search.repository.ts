@@ -33,6 +33,7 @@ import {
 } from 'src/utils/database.js';
 import { paginationHelper, type PaginationOptions } from 'src/utils/pagination.js';
 import { LISTED_MINIMUM, getPhotoCategories } from 'src/utils/photo-categories.js';
+import { backgroundOf } from 'src/utils/score-mixture.js';
 
 export interface SearchAssetIdOptions {
   checksum?: Buffer;
@@ -177,8 +178,10 @@ export type SmartSearchOptions = SearchDateOptions &
   SearchOcrOptions & {
     visibility?: AssetVisibility | 'not-locked';
     viewingUserId?: string;
-    /** Only the photos far more similar than most (a query by text, see SMART_SEARCH_CUTOFF) */
+    /** Only the photos that match a query by text (within its line: SMART_SEARCH_LINES) */
     cutOff?: boolean;
+    /** The model of the embeddings (not `model`: of the camera), whose line a search by text takes */
+    embeddingModel?: string;
   };
 
 export type AllSearchOptions = Omit<SmartSearchOptions, 'embedding' | 'cutOff'> & {
@@ -186,6 +189,8 @@ export type AllSearchOptions = Omit<SmartSearchOptions, 'embedding' | 'cutOff'> 
   text: string;
   /** the embedding of the text, to find the photos it describes (none: only those with the text) */
   embedding?: string;
+  /** the less relevant photos too, after those that match */
+  lessRelevant?: boolean;
 };
 
 export type LargeAssetSearchOptions = AssetSearchOptions & { minFileSize?: number };
@@ -234,15 +239,31 @@ export interface GetCameraLensModelsOptions {
 }
 
 /**
-How many photos a search by text shows: those whose similarity to the query is SMART_SEARCH_CUTOFF.deviations standard
-deviations above its mean over a sample of the library (most photos have nothing to do with a query, and the ones
-that do stand out of them). A rule on the scores of each query itself: which similarity makes a photo relevant
-shifts from query to query, language and model, while this did not. Measured (misc/measure/search-cutoff.py, COCO
-val2017, 80 kinds of objects in English and Chinese): 3 is best by F1 for ViT-B-32 and SigLIP2, in both languages,
-on 1,000 and 5,000 photos; an absolute floor added nothing (cos-design/research/smart-search-cutoff.md). None
-shown when none stands out: no photos unrelated to the query to fill a page (as a minimum of 20 did)
+Where a search by text draws the line between the photos it shows as matching and the rest, shown after them as less
+relevant on request: a debiased similarity (1 - the debiased distance) of each model, the same for every query and
+library. Measured (misc/measure/search-tiers.py: COCO val2017, scenes of Places365 and documents, photos of babies of
+Open Images, in English and Chinese; libraries where the photos of the query make 5%, 20% or 50% of them, and without
+any): the line of the best F1 over them all, that shows no more photos for a query of what a library has none of than
+the rule before (3 standard deviations above the mean of its scores over the library). That rule, on the scores of the query over the library, found none for "小朋友" in a library
+half of which were photos of children (photos of what makes much of a library do not stand out of it: none from 20%)
 */
-export const SMART_SEARCH_CUTOFF = { deviations: 3, sample: 2000 };
+export const SMART_SEARCH_LINES: Record<string, number> = {
+  'ViT-B-32__openai': -0.0025,
+  'ViT-B-16-SigLIP2__webli': 0.0275,
+  'ViT-L-16-SigLIP2-256__webli': 0.0275,
+  'ViT-SO400M-16-SigLIP2-256__webli': 0.0325,
+};
+
+/**
+The line of a search by text with a model not measured (not in SMART_SEARCH_LINES): SMART_SEARCH_MIXTURE.deviations
+standard deviations above the mean similarity of the photos the query is not about, as a mixture of two normal
+distributions tells them apart in a sample of the library (backgroundOf). Measured with the models of
+SMART_SEARCH_LINES (as if they were not): 5 for every one of them, about as good as their lines where the photos of a
+query are few, and where they are half of a library still about as good as where they are 5% (F1 0.53 to 0.60 for
+SigLIP2, from 0.00). It replaced 3 deviations above the mean of all of them (misc/measure/search-cutoff.py), which
+found none once they made a fifth of a library
+*/
+export const SMART_SEARCH_MIXTURE = { deviations: 5, sample: 2000 };
 
 /**
 Photos that come up for any query ("hubs": cards of a big word scored about 3 deviations above the mean for almost
@@ -259,14 +280,14 @@ const debiased = (embedding: string, meanBias: number) =>
   sql<number>`(smart_search.embedding <=> ${embedding}) + ${SMART_SEARCH_DEBIAS.weight} * coalesce(smart_search.bias, ${meanBias})`;
 
 /**
-The largest (debiased) distance of a search by text, from the mean and spread of its distances over the library, and
-the mean bias: the whole
-library when it is not much larger than the sample (or unknown), else a sample of its rows at random, not of its
-pages (SYSTEM) cut by a LIMIT, which takes the rows first on the disk (a reported library of 4,426 photos showed up to
-44% more photos than by all of them)
+The largest debiased distance of the photos a search by text shows as matching (SMART_SEARCH_LINES for `model`, else
+SMART_SEARCH_MIXTURE), and the mean bias. The distances of SMART_SEARCH_MIXTURE are those of the whole library when it
+is not much larger than the sample (or unknown), else of a sample of its rows at random, not of its pages (SYSTEM) cut
+by a LIMIT, which takes the rows first on the disk (a reported library of 4,426 photos showed up to 44% more photos
+than by all of them)
 */
-const getSmartSearchCutOff = async (trx: Kysely<DB>, embedding: string) => {
-  const { sample, deviations } = SMART_SEARCH_CUTOFF;
+const getSmartSearchLine = async (trx: Kysely<DB>, embedding: string, model?: string) => {
+  const { sample, deviations } = SMART_SEARCH_MIXTURE;
   const { rows: tables } = await sql<{ rows: number; meanBias: number | null }>`
     select reltuples as rows, biases."meanBias"
     from pg_class, (select avg(bias) as "meanBias" from smart_search) biases
@@ -274,17 +295,24 @@ const getSmartSearchCutOff = async (trx: Kysely<DB>, embedding: string) => {
   `.execute(trx);
   const library = Number(tables[0]?.rows ?? -1);
   const meanBias = Number(tables[0]?.meanBias ?? 0);
+  const line = model === undefined ? undefined : SMART_SEARCH_LINES[model];
+  if (line !== undefined) {
+    return { maxDistance: 1 - line, meanBias };
+  }
   const share = library > sample * 1.5 ? (100 * sample) / library : undefined;
-  const { rows } = await sql<{ mean: number | null; deviation: number | null }>`
-    select avg(${debiased(embedding, meanBias)}) as mean, stddev_pop(${debiased(embedding, meanBias)}) as deviation
+  const { rows } = await sql<{ distance: number }>`
+    select ${debiased(embedding, meanBias)} as distance
     from smart_search ${share === undefined ? sql`` : sql`tablesample bernoulli (${sql.lit(share)}) repeatable (0)`}
   `.execute(trx);
-  const [{ mean, deviation }] = rows;
-  if (mean === null || deviation === null) {
+  if (rows.length === 0) {
     return;
   }
-  return { maxDistance: Number(mean) - deviations * Number(deviation), meanBias };
+  // (by similarity: the lower distribution is of the photos it is not about)
+  const { mean, deviation } = backgroundOf(rows.map(({ distance }) => 1 - Number(distance)));
+  return { maxDistance: 1 - (mean + deviations * deviation), meanBias };
 };
+
+type SearchLine = NonNullable<Awaited<ReturnType<typeof getSmartSearchLine>>>;
 
 /**
 The ids of the photos of a search by `embedding` (its filters in `search`, joined with smart_search), nearest first,
@@ -320,66 +348,130 @@ const searchNearest = async (
 };
 
 /**
-The ids of the photos of a search by text (its filters in `search`, joined with smart_search), those within the cut-off
-by their debiased distance, nearest first, `take` of them from `skip` (and one more, to tell a next page); without
-those `excluded` (a condition on the asset, evaluated on those within the cut-off only). Every photo is compared, in
-one query: the vector index orders by the distance, not by the debiased one, and the nearest by it up to where no
-photo past them could be within the cut-off are most of a library (a reported one of 6,867 photos: 6,407, for 125
-shown), which took twice as many at each of up to 5 queries (4-6 s). Measured on 70,000 photos, 15 queries: the same
-photos in the same order, in a tenth of the time
+The photos of a search by text (its filters in `search`, joined with smart_search) on one side of its `line`: within
+it, or `beyond` it (the less relevant), with their debiased distance; without those `excluded` (a condition on the
+asset, evaluated on those of that side only). Every photo is compared, in one query: the vector index orders by the
+distance, not by the debiased one, and the nearest by it up to where no photo past them could be within the line are
+most of a library (a reported one of 6,867 photos: 6,407, for 125 shown), which took twice as many at each of up to 5
+queries (4-6 s). Measured on 70,000 photos, 15 queries: the same photos in the same order, in a tenth of the time
 */
-const searchNearestByText = async (
+const nearestByText = (
   trx: Kysely<DB>,
   search: SelectQueryBuilder<DB, 'asset' | 'smart_search', object>,
   embedding: string,
-  { skip, take }: { skip: number; take: number },
-  excluded?: RawBuilder<SqlBool>,
-) => {
-  const cutOff = await getSmartSearchCutOff(trx, embedding);
-  if (!cutOff) {
-    return [];
-  }
-  const { maxDistance, meanBias } = cutOff;
-  const rows = await trx
+  { maxDistance, meanBias }: SearchLine,
+  { beyond = false, excluded }: { beyond?: boolean; excluded?: RawBuilder<SqlBool> } = {},
+) =>
+  trx
     .with(
       (cte) => cte('nearest').materialized(),
       () =>
         search
           .select(['asset.id as id', debiased(embedding, meanBias).as('debiased')])
-          .where(debiased(embedding, meanBias), '<=', maxDistance),
+          .where(debiased(embedding, meanBias), beyond ? '>' : '<=', maxDistance),
     )
     .selectFrom('nearest')
     .innerJoin('asset', 'asset.id', 'nearest.id')
-    .$if(!!excluded, (qb) => qb.where((eb) => eb.not(excluded!)))
+    .$if(!!excluded, (qb) => qb.where((eb) => eb.not(excluded!)));
+
+/** The ids of `nearest` (nearestByText), nearest first, `take` of them from `skip` */
+const idsOf = async (nearest: ReturnType<typeof nearestByText>, { skip, take }: { skip: number; take: number }) => {
+  const rows = await nearest
     .select('nearest.id')
     .orderBy('nearest.debiased')
     .orderBy('nearest.id')
-    .limit(take + 1)
+    .limit(take)
     .offset(skip)
     .execute();
   return rows.map(({ id }) => id as string);
 };
 
 /**
+The ids of the photos of a search by text (its filters in `search`, joined with smart_search) that match it (within its
+line, for `model`), nearest first, `take` of them from `skip` (and one more, to tell a next page)
+*/
+const searchNearestByText = async (
+  trx: Kysely<DB>,
+  search: SelectQueryBuilder<DB, 'asset' | 'smart_search', object>,
+  embedding: string,
+  { skip, take }: { skip: number; take: number },
+  model?: string,
+) => {
+  const line = await getSmartSearchLine(trx, embedding, model);
+  return line ? idsOf(nearestByText(trx, search, embedding, line), { skip, take: take + 1 }) : [];
+};
+
+/**
 Whether a photo's text matches `text`, and how well (1 for the words as they are, else their similarity to the text of
 the photo, 0 to 1): the text in the photo (OCR, by words: as the search of text in photos), its file name or its
-description (the text in them: as their searches)
+description (the text in them: as their searches). `contains`: it has the text as it is, all of its words (OCR: a
+similarity of 1, the words of the text in a row); else only some of them match, as "朋友" (a friend) for "小朋友" (a
+child): split into pairs of characters, one of two is a similarity of 0.5, pg_trgm's threshold
 */
 const textMatch = (text: string) => {
   const words = tokenizeForSearch(text).join(' ');
   const like = sql`'%' || f_unaccent(${text}) || '%'`;
+  const named = sql<SqlBool>`(
+    f_unaccent(asset."originalFileName") ilike ${like}
+    or exists (select from asset_exif e where e."assetId" = asset.id and f_unaccent(e.description) ilike ${like})
+  )`;
+  const ocr = sql<SqlBool>`f_unaccent(o.text) %>> f_unaccent(${words})`;
   return {
-    matches: sql<SqlBool>`(
-      f_unaccent(asset."originalFileName") ilike ${like}
-      or exists (select from asset_exif e where e."assetId" = asset.id and f_unaccent(e.description) ilike ${like})
-      or exists (select from ocr_search o where o."assetId" = asset.id and f_unaccent(o.text) %>> f_unaccent(${words}))
-    )`,
+    matches: sql<SqlBool>`(${named} or exists (select from ocr_search o where o."assetId" = asset.id and ${ocr}))`,
+    contains: sql<SqlBool>`(${named} or exists (
+      select from ocr_search o
+      where o."assetId" = asset.id and ${ocr} and strict_word_similarity(f_unaccent(${words}), f_unaccent(o.text)) >= 1
+    ))`,
     rank: sql<number>`greatest(
       (f_unaccent(asset."originalFileName") ilike ${like})::int,
       (select (f_unaccent(e.description) ilike ${like})::int from asset_exif e where e."assetId" = asset.id),
       (select strict_word_similarity(f_unaccent(${words}), f_unaccent(o.text)) from ocr_search o where o."assetId" = asset.id)
     )`,
   };
+};
+
+/** A section of the photos of a search: how many there are, and their ids, `take` of them from `skip` */
+type Section = {
+  count: () => Promise<number>;
+  ids: (page: { skip: number; take: number }) => Promise<string[]>;
+};
+
+/**
+The ids of a page of the photos of `sections` (one after the other), `take` of them from `skip`, by section (those with
+some only), and whether a page follows. A section is counted only when the page starts past its first photo
+*/
+const pageOf = async <T>(sections: Array<[T, Section]>, { skip, take }: { skip: number; take: number }) => {
+  const pages: Array<{ match: T; ids: string[] }> = [];
+  let offset = skip;
+  // (one more, to tell a next page)
+  let room = take + 1;
+  for (const [match, section] of sections) {
+    if (room === 0) {
+      break;
+    }
+    if (offset > 0) {
+      const count = await section.count();
+      if (offset >= count) {
+        offset -= count;
+        continue;
+      }
+    }
+    const ids = await section.ids({ skip: offset, take: room });
+    offset = 0;
+    room -= ids.length;
+    if (ids.length > 0) {
+      pages.push({ match, ids });
+    }
+  }
+  const hasNextPage = room === 0;
+  if (hasNextPage) {
+    const last = pages.at(-1)!;
+    last.ids = last.ids.slice(0, -1);
+    if (last.ids.length === 0) {
+      pages.pop();
+    }
+  }
+  return { pages, hasNextPage };
 };
 
 /** `items` in the order of `ids` */
@@ -508,10 +600,10 @@ export class SearchRepository {
       }
       const joined = () =>
         searchAssetBuilderLegacy(trx, options).innerJoin('smart_search', 'asset.id', 'smart_search.assetId');
-      const ids = await (options.cutOff ? searchNearestByText : searchNearest)(trx, joined(), options.embedding, {
-        skip: (pagination.page - 1) * pagination.size,
-        take: pagination.size,
-      });
+      const page = { skip: (pagination.page - 1) * pagination.size, take: pagination.size };
+      const ids = options.cutOff
+        ? await searchNearestByText(trx, joined(), options.embedding, page, options.embeddingModel)
+        : await searchNearest(trx, joined(), options.embedding, page);
       const items =
         ids.length === 0
           ? []
@@ -793,9 +885,11 @@ export class SearchRepository {
   }
 
   /**
-  The photos of a search by text in every way (see SearchService.searchAll): those whose text matches (textMatch),
-  best first, then those within the cut-off of smart search by `embedding` (if given) that are not among them, as one
-  list paged by `pagination`, with the sections of the page
+  The photos of a search by text in every way (see SearchService.searchAll), as one list paged by `pagination`, in
+  sections: those that contain the text (textMatch), best first; those that match it by smart search by `embedding`
+  (if given: within its line) and are not among them; then, `lessRelevant`, those whose text matches only in part and
+  the rest of smart search, beyond its line. With the sections of the page, and whether less relevant photos follow
+  the last page (of a search without them)
   */
   @GenerateSql({
     params: [
@@ -807,47 +901,92 @@ export class SearchRepository {
     if (!z.int().min(1).max(1000).safeParse(pagination.size).success) {
       throw new Error(`Invalid value for 'size': ${pagination.size}`);
     }
-    const skip = (pagination.page - 1) * pagination.size;
-    const take = pagination.size;
-    const { matches, rank } = textMatch(options.text);
+    const { matches, contains, rank } = textMatch(options.text);
 
     // the ids by the filters alone (the columns of the assets, as their EXIF, once they are found)
     const filtered = (trx: Kysely<DB>) => searchAssetBuilderLegacy(trx, { ...options, withExif: false });
 
     return this.db.transaction().execute(async (trx) => {
-      const { count } = await filtered(trx)
-        .where(matches)
-        .select((eb) => eb.fn.countAll<number>().as('count'))
-        .executeTakeFirstOrThrow();
-      const texts = Number(count);
-      const textIds =
-        skip < texts
-          ? await filtered(trx)
-              .where(matches)
-              .select('asset.id')
-              .orderBy(rank, 'desc')
-              .orderBy('asset.fileCreatedAt', 'desc')
-              .orderBy('asset.id')
-              .limit(take)
-              .offset(skip)
-              .execute()
-          : [];
-      let hasNextPage = skip + take < texts;
-      let visualIds: string[] = [];
-      if (options.embedding && !hasNextPage) {
-        const visualTake = take - textIds.length;
-        const ids = await searchNearestByText(
+      const line = options.embedding
+        ? await getSmartSearchLine(trx, options.embedding, options.embeddingModel)
+        : undefined;
+      const visual = (side: { beyond?: boolean; excluded?: RawBuilder<SqlBool> }) =>
+        nearestByText(
           trx,
           filtered(trx).innerJoin('smart_search', 'asset.id', 'smart_search.assetId'),
-          options.embedding,
-          { skip: Math.max(0, skip - texts), take: visualTake },
-          matches,
+          options.embedding!,
+          line!,
+          side,
         );
-        hasNextPage = ids.length > visualTake;
-        visualIds = ids.slice(0, visualTake);
+      // (a photo that matches by smart search, for those whose text matches in part: in the section of the first)
+      const matching = line
+        ? sql<SqlBool>`exists (
+            select from smart_search
+            where smart_search."assetId" = asset.id
+              and ${debiased(options.embedding!, line.meanBias)} <= ${line.maxDistance}
+          )`
+        : sql<SqlBool>`false`;
+      const partly = sql<SqlBool>`(${matches} and not ${contains} and not ${matching})`;
+      const byText = (condition: RawBuilder<SqlBool>): Section => ({
+        count: async () => {
+          const { count } = await filtered(trx)
+            .where(condition)
+            .select((eb) => eb.fn.countAll<number>().as('count'))
+            .executeTakeFirstOrThrow();
+          return Number(count);
+        },
+        ids: async ({ skip, take }) => {
+          const rows = await filtered(trx)
+            .where(condition)
+            .select('asset.id')
+            .orderBy(rank, 'desc')
+            .orderBy('asset.fileCreatedAt', 'desc')
+            .orderBy('asset.id')
+            .limit(take)
+            .offset(skip)
+            .execute();
+          return rows.map(({ id }) => id);
+        },
+      });
+      const byEmbedding = (side: { beyond?: boolean; excluded?: RawBuilder<SqlBool> }): Section => ({
+        count: async () => {
+          const { count } = await visual(side)
+            .select((eb) => eb.fn.countAll<number>().as('count'))
+            .executeTakeFirstOrThrow();
+          return Number(count);
+        },
+        ids: (page) => idsOf(visual(side), page),
+      });
+
+      const sections: Array<[SearchMatch, Section]> = [[SearchMatch.Text, byText(contains)]];
+      if (line) {
+        sections.push([SearchMatch.Visual, byEmbedding({ excluded: contains })]);
+      }
+      const lessRelevant: Array<[SearchMatch, Section]> = [[SearchMatch.PartialText, byText(partly)]];
+      if (line) {
+        lessRelevant.push([SearchMatch.LessVisual, byEmbedding({ beyond: true, excluded: matches })]);
+      }
+      if (options.lessRelevant) {
+        sections.push(...lessRelevant);
       }
 
-      const ids = [...textIds.map(({ id }) => id), ...visualIds];
+      const { pages, hasNextPage } = await pageOf(sections, {
+        skip: (pagination.page - 1) * pagination.size,
+        take: pagination.size,
+      });
+      // (on the last page: whether there are any to ask for)
+      let moreLessRelevant = false;
+      if (!options.lessRelevant && !hasNextPage) {
+        for (const [, section] of lessRelevant) {
+          const [first] = await section.ids({ skip: 0, take: 1 });
+          if (first) {
+            moreLessRelevant = true;
+            break;
+          }
+        }
+      }
+
+      const ids = pages.flatMap(({ ids }) => ids);
       const items =
         ids.length === 0
           ? []
@@ -858,11 +997,12 @@ export class SearchRepository {
                 .where('asset.id', 'in', ids)
                 .execute(),
             );
-      const sections = [
-        { match: SearchMatch.Text, count: textIds.length },
-        { match: SearchMatch.Visual, count: visualIds.length },
-      ].filter(({ count }) => count > 0);
-      return { items, hasNextPage, sections };
+      return {
+        items,
+        hasNextPage,
+        sections: pages.map(({ match, ids }) => ({ match, count: ids.length })),
+        lessRelevant: moreLessRelevant,
+      };
     });
   }
 
@@ -949,7 +1089,11 @@ export class SearchRepository {
   @GenerateSql(...searchSmartV3Examples)
   searchSmartV3(
     pagination: PaginationOptions,
-    options: Omit<AssetSearchBuilderV3Options, 'order'> & { embedding: string; cutOff?: boolean },
+    options: Omit<AssetSearchBuilderV3Options, 'order'> & {
+      embedding: string;
+      cutOff?: boolean;
+      embeddingModel?: string;
+    },
     scope: AssetSearchScope,
   ) {
     return this.db.transaction().execute(async (trx) => {
@@ -958,10 +1102,10 @@ export class SearchRepository {
       }
       const joined = () =>
         searchAssetBuilder(trx, options, scope).innerJoin('smart_search', 'asset.id', 'smart_search.assetId');
-      const ids = await (options.cutOff ? searchNearestByText : searchNearest)(trx, joined(), options.embedding, {
-        skip: pagination.skip ?? 0,
-        take: pagination.take,
-      });
+      const page = { skip: pagination.skip ?? 0, take: pagination.take };
+      const ids = options.cutOff
+        ? await searchNearestByText(trx, joined(), options.embedding, page, options.embeddingModel)
+        : await searchNearest(trx, joined(), options.embedding, page);
       const items =
         ids.length === 0
           ? []

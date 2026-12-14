@@ -197,6 +197,7 @@ export class SearchService extends BaseService {
         visibility: dto.visibility ?? (auth.session?.hasElevatedPermission ? undefined : 'not-locked'),
         // the photos a text is about, not all of them in order (searching by a photo shows its nearest, as it did)
         cutOff: !!dto.query,
+        embeddingModel: dto.query ? await this.searchModel(machineLearning) : undefined,
       },
     );
 
@@ -205,8 +206,9 @@ export class SearchService extends BaseService {
 
   /**
   The photos a text finds: first those with it in them (OCR), in their file name or description, then, by smart search,
-  those that show what it describes (within its cut-off, not those of the first). A "quoted" text only the first, as
-  without smart search. Each page tells the sections of its photos
+  those that show what it describes (within its line, not those of the first); with `lessRelevant`, then those with
+  only some of its words in them and the rest of smart search. A "quoted" text only by the text, as without smart
+  search. Each page tells the sections of its photos, and the last whether less relevant ones follow
   */
   async searchAll(auth: AuthDto, dto: SearchAllDto): Promise<SearchAllResponseDto> {
     if (dto.visibility === AssetVisibility.Locked) {
@@ -222,7 +224,7 @@ export class SearchService extends BaseService {
         ? await this.resolveEmbedding(auth, { ...dto, query: text }, machineLearning)
         : undefined;
     const page = dto.page ?? 1;
-    const { items, hasNextPage, sections } = await this.searchRepository.searchAll(
+    const { items, hasNextPage, sections, lessRelevant } = await this.searchRepository.searchAll(
       { page, size: dto.size },
       {
         ...dto,
@@ -230,6 +232,7 @@ export class SearchService extends BaseService {
         viewingUserId: auth.user.id,
         text,
         embedding,
+        embeddingModel: embedding ? await this.searchModel(machineLearning) : undefined,
         visibility: dto.visibility ?? (auth.session?.hasElevatedPermission ? undefined : 'not-locked'),
       },
     );
@@ -237,6 +240,7 @@ export class SearchService extends BaseService {
     return {
       ...this.mapResponse(items, { auth }, { nextPage: hasNextPage ? (page + 1).toString() : null }),
       sections,
+      lessRelevant,
     };
   }
 
@@ -340,7 +344,13 @@ export class SearchService extends BaseService {
     // no cursor until a rank-aware pagination strategy for smart search is decided
     const { items } = await this.searchRepository.searchSmartV3(
       { take: dto.size },
-      { filter, withExif: dto.withExif, embedding, cutOff: !!dto.query },
+      {
+        filter,
+        withExif: dto.withExif,
+        embedding,
+        cutOff: !!dto.query,
+        embeddingModel: dto.query ? await this.searchModel(machineLearning) : undefined,
+      },
       scope,
     );
 
@@ -370,15 +380,19 @@ export class SearchService extends BaseService {
     return { filter: effectiveFilter, scope: { userIds, lockedOwnerId: auth.user.id, viewingUserId: auth.user.id } };
   }
 
+  /** The model of the embeddings that are searched, which a rebuild changes only once every photo has a new one */
+  private async searchModel(machineLearning: SystemConfig['machineLearning']) {
+    const { active } = await this.machineLearningModels.getState(ModelTask.SEARCH, machineLearning);
+    return active?.name ?? machineLearning.clip.modelName;
+  }
+
   private async resolveEmbedding(
     auth: AuthDto,
     dto: SmartSearchDto,
     machineLearning: SystemConfig['machineLearning'],
   ): Promise<string> {
     if (dto.query) {
-      // the model of the embeddings that are searched, which a rebuild changes only once every photo has a new one
-      const { active } = await this.machineLearningModels.getState(ModelTask.SEARCH, machineLearning);
-      const modelName = active?.name ?? machineLearning.clip.modelName;
+      const modelName = await this.searchModel(machineLearning);
       const key = modelName + dto.query + dto.language;
       let embedding = this.embeddingCache.get(key);
       if (!embedding) {

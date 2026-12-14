@@ -1,5 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:immich_mobile/domain/models/asset/base_asset.model.dart';
+import 'package:immich_mobile/domain/models/search_result.model.dart';
 import 'package:immich_mobile/domain/services/search.service.dart';
 import 'package:immich_mobile/infrastructure/repositories/search_api.repository.dart';
 import 'package:immich_mobile/models/search/search_filter.model.dart';
@@ -44,6 +45,24 @@ void main() {
     verify(() => repository.searchAll(any(), 1)).called(1);
     final searched = verify(() => repository.search(captureAny(), any())).captured.cast<SearchFilter>();
     expect(searched.map((filter) => (filter.all, filter.context)), [('', 'kite'), ('', 'kite')]);
+  });
+
+  test('tells the sections of a search in every way, and that less relevant assets follow none found', () async {
+    when(() => repository.searchAll(any(), any(), lessRelevant: any(named: 'lessRelevant'))).thenAnswer(
+      (_) async => SearchAllResponseDto(
+        albums: _empty().albums,
+        assets: _empty().assets,
+        sections: [SearchSectionDto(match: SearchMatch.partialText, count: 0)],
+        lessRelevant: true,
+      ),
+    );
+
+    final result = await sut.search(filter, 1, lessRelevant: true);
+
+    expect(result?.assets, isEmpty);
+    expect(result?.lessRelevant, isTrue);
+    expect(result?.sections, [(SearchSection.partialText, 0)]);
+    verify(() => repository.searchAll(any(), 1, lessRelevant: true)).called(1);
   });
 
   test('does not fall back on other errors', () async {

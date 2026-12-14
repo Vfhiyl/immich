@@ -96,6 +96,10 @@ class SearchPage extends HookConsumerWidget {
       unawaited(ref.read(paginatedSearchProvider.notifier).search(filter.value));
     }
 
+    void showLessRelevant() {
+      unawaited(ref.read(paginatedSearchProvider.notifier).showLessRelevant(filter.value));
+    }
+
     void applyPreFilter(SearchFilter preFilter) {
       if (!context.mounted) {
         return;
@@ -738,7 +742,7 @@ class SearchPage extends HookConsumerWidget {
           if (filter.value.isEmpty)
             const _SearchSuggestions()
           else
-            _SearchResultGrid(onScrollEnd: () => loadMoreSearchResults()),
+            _SearchResultGrid(onScrollEnd: () => loadMoreSearchResults(), onShowLessRelevant: showLessRelevant),
         ],
       ),
     );
@@ -748,7 +752,10 @@ class SearchPage extends HookConsumerWidget {
 class _SearchResultGrid extends ConsumerWidget {
   final VoidCallback onScrollEnd;
 
-  const _SearchResultGrid({required this.onScrollEnd});
+  /// asks for the less relevant assets of a search in every way, after those shown
+  final VoidCallback onShowLessRelevant;
+
+  const _SearchResultGrid({required this.onScrollEnd, required this.onShowLessRelevant});
 
   bool _onScrollUpdateNotification(ScrollNotification notification) {
     final metrics = notification.metrics;
@@ -767,7 +774,12 @@ class _SearchResultGrid extends ConsumerWidget {
     return false;
   }
 
-  Widget? _bottomWidget(BuildContext context, {required bool isLoading, required bool hasMore}) {
+  Widget? _bottomWidget(
+    BuildContext context, {
+    required bool isLoading,
+    required bool hasMore,
+    required bool hasLessRelevant,
+  }) {
     if (isLoading) {
       return const SliverFillRemaining(
         hasScrollBody: false,
@@ -780,6 +792,15 @@ class _SearchResultGrid extends ConsumerWidget {
 
     if (hasMore) {
       return null;
+    }
+
+    if (hasLessRelevant) {
+      return SliverToBoxAdapter(
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 24),
+          child: Center(child: _LessRelevantButton(onPressed: onShowLessRelevant)),
+        ),
+      );
     }
 
     return SliverToBoxAdapter(
@@ -800,9 +821,10 @@ class _SearchResultGrid extends ConsumerWidget {
     final hasAssets = ref.watch(paginatedSearchProvider.select((s) => s.assets.isNotEmpty));
     final isLoading = ref.watch(paginatedSearchProvider.select((s) => s.isLoading));
     final hasMore = ref.watch(paginatedSearchProvider.select((s) => s.nextPage != null));
+    final hasLessRelevant = ref.watch(paginatedSearchProvider.select((s) => s.hasLessRelevant));
 
     if (!hasAssets && !isLoading) {
-      return const _SearchNoResults();
+      return _SearchNoResults(onShowLessRelevant: hasLessRelevant ? onShowLessRelevant : null);
     }
 
     return NotificationListener<ScrollUpdateNotification>(
@@ -830,7 +852,12 @@ class _SearchResultGrid extends ConsumerWidget {
             bottomSheet: const GeneralBottomSheet(minChildSize: 0.20),
             snapToMonth: false,
             loadingWidget: const SizedBox.shrink(),
-            bottomSliverWidget: _bottomWidget(context, isLoading: isLoading, hasMore: hasMore),
+            bottomSliverWidget: _bottomWidget(
+              context,
+              isLoading: isLoading,
+              hasMore: hasMore,
+              hasLessRelevant: hasLessRelevant,
+            ),
           ),
         ),
       ),
@@ -838,8 +865,22 @@ class _SearchResultGrid extends ConsumerWidget {
   }
 }
 
+class _LessRelevantButton extends StatelessWidget {
+  final VoidCallback onPressed;
+
+  const _LessRelevantButton({required this.onPressed});
+
+  @override
+  Widget build(BuildContext context) {
+    return OutlinedButton(onPressed: onPressed, child: Text(context.t.search_show_less_relevant));
+  }
+}
+
 class _SearchNoResults extends StatelessWidget {
-  const _SearchNoResults();
+  /// asks for the less relevant assets, if there are any
+  final VoidCallback? onShowLessRelevant;
+
+  const _SearchNoResults({this.onShowLessRelevant});
 
   @override
   Widget build(BuildContext context) {
@@ -858,6 +899,10 @@ class _SearchNoResults extends StatelessWidget {
               textAlign: TextAlign.center,
               style: context.textTheme.bodyLarge?.copyWith(color: context.colorScheme.onSurfaceVariant),
             ),
+            if (onShowLessRelevant != null) ...[
+              const SizedBox(height: 24),
+              _LessRelevantButton(onPressed: onShowLessRelevant!),
+            ],
           ],
         ),
       ),

@@ -7,7 +7,7 @@ Immich uses Postgres as its search database for both metadata and contextual CLI
 
 Contextual CLIP search is powered by the [VectorChord](https://github.com/tensorchord/VectorChord) extension, utilizing machine learning models like [CLIP](https://openai.com/research/clip) to provide relevant search results. This allows for freeform searches without requiring specific keywords in the image or video metadata.
 
-A search by text shows the photos that stand out for it: those whose similarity to the query is well above that of most of the library (three standard deviations above its mean over a sample), rather than the whole library in order; when none stands out, there are no results. Which similarity makes a photo relevant shifts from one query, language and model to another; this rule, on the scores of each query itself, was measured to fit the default model and SigLIP2, in English and Chinese, best of the rules tried. Photos that come up for almost any query, such as cards of a big word, are taken down by how similar they are to common words in general. Searching by a photo still shows its nearest photos, page after page.
+A search by text shows the photos that match it: those whose similarity to the query is above a line measured for each model (`ViT-B-32__openai` and the SigLIP2 models `ViT-B-16-SigLIP2__webli`, `ViT-L-16-SigLIP2-256__webli` and `ViT-SO400M-16-SigLIP2-256__webli`), the same for every query and library, rather than the whole library in order. So a search finds the photos of what makes much of a library as well as those of what is rare in it: children in a library of a family, half of whose photos are of them, are found as a dog among a few. With another model, the line is drawn from the similarities of the query over a sample of the library, where those of the photos it is not about are told apart from the others (a mixture of two normal distributions), not by how far photos stand out of the whole library, which none do once their kind makes a fifth of it. Photos that come up for almost any query, such as cards of a big word, are taken down by how similar they are to common words in general. Searching by a photo still shows its nearest photos, page after page.
 
 For searches in Chinese, choose a multilingual model such as `ViT-B-16-SigLIP2__webli` in the settings: the default model was trained on English text only and finds little in Chinese.
 
@@ -15,10 +15,12 @@ For searches in Chinese, choose a multilingual model such as `ViT-B-16-SigLIP2__
 
 By default ("All" in the search type), a text is searched in every way at once, in two sections:
 
-- **Containing the text**: the photos with the text in them (recognized by OCR, when it is enabled), in their file name or in their description, the best matches first;
+- **Containing the text**: the photos with all of the text in them (recognized by OCR, when it is enabled), in their file name or in their description;
 - **Showing what you described**: the photos smart search finds for it that are not already in the first section.
 
-Put the text in double quotes (`"opening hours"`) to search only the text of photos, as you would on Google Photos. Without smart search, only the first section is searched. The other search types (context, file name, description, path, OCR) are still in the menu of search types.
+After them, **Show less relevant results** adds two more sections, as Apple's Photos has "See All": **Containing some of the words**, the photos with only a part of the text in them (Chinese is matched by pairs of characters, so "朋友" in a photo matches "小朋友" only in part), and **Less like what you described**, the rest of the photos with smart search, the most similar first. It is there also when nothing matches.
+
+Put the text in double quotes (`"opening hours"`) to search only the text of photos, as you would on Google Photos. Without smart search, only the photos containing the text are searched (and those with some of its words, on request). The other search types (context, file name, description, path, OCR) are still in the menu of search types.
 
 ## Browsing by category
 

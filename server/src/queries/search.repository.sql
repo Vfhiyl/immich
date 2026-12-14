@@ -471,33 +471,6 @@ where
 -- SearchRepository.searchAll
 begin
 select
-  count(*) as "count"
-from
-  "asset"
-where
-  "asset"."visibility" != $1
-  and "asset"."ownerId" = any ($2::uuid[])
-  and "asset"."deletedAt" is null
-  and (
-    f_unaccent (asset."originalFileName") ilike '%' || f_unaccent ($3) || '%'
-    or exists (
-      select
-      from
-        asset_exif e
-      where
-        e."assetId" = asset.id
-        and f_unaccent (e.description) ilike '%' || f_unaccent ($4) || '%'
-    )
-    or exists (
-      select
-      from
-        ocr_search o
-      where
-        o."assetId" = asset.id
-        and f_unaccent (o.text) %>> f_unaccent ($5)
-    )
-  )
-select
   reltuples as rows,
   biases."meanBias"
 from
@@ -511,14 +484,153 @@ from
 where
   oid = 'smart_search'::regclass
 select
-  avg(
-    (smart_search.embedding <=> $1) + $2 * coalesce(smart_search.bias, $3)
-  ) as mean,
-  stddev_pop(
-    (smart_search.embedding <=> $4) + $5 * coalesce(smart_search.bias, $6)
-  ) as deviation
+  (smart_search.embedding <=> $1) + $2 * coalesce(smart_search.bias, $3) as distance
 from
   smart_search
+select
+  "asset"."id"
+from
+  "asset"
+where
+  "asset"."visibility" != $1
+  and "asset"."ownerId" = any ($2::uuid[])
+  and "asset"."deletedAt" is null
+  and (
+    (
+      f_unaccent (asset."originalFileName") ilike '%' || f_unaccent ($3) || '%'
+      or exists (
+        select
+        from
+          asset_exif e
+        where
+          e."assetId" = asset.id
+          and f_unaccent (e.description) ilike '%' || f_unaccent ($4) || '%'
+      )
+    )
+    or exists (
+      select
+      from
+        ocr_search o
+      where
+        o."assetId" = asset.id
+        and f_unaccent (o.text) %>> f_unaccent ($5)
+        and strict_word_similarity (f_unaccent ($6), f_unaccent (o.text)) >= 1
+    )
+  )
+order by
+  greatest(
+    (
+      f_unaccent (asset."originalFileName") ilike '%' || f_unaccent ($7) || '%'
+    )::int,
+    (
+      select
+        (
+          f_unaccent (e.description) ilike '%' || f_unaccent ($8) || '%'
+        )::int
+      from
+        asset_exif e
+      where
+        e."assetId" = asset.id
+    ),
+    (
+      select
+        strict_word_similarity (f_unaccent ($9), f_unaccent (o.text))
+      from
+        ocr_search o
+      where
+        o."assetId" = asset.id
+    )
+  ) desc,
+  "asset"."fileCreatedAt" desc,
+  "asset"."id"
+limit
+  $10
+offset
+  $11
+select
+  "asset"."id"
+from
+  "asset"
+where
+  "asset"."visibility" != $1
+  and "asset"."ownerId" = any ($2::uuid[])
+  and "asset"."deletedAt" is null
+  and (
+    (
+      (
+        f_unaccent (asset."originalFileName") ilike '%' || f_unaccent ($3) || '%'
+        or exists (
+          select
+          from
+            asset_exif e
+          where
+            e."assetId" = asset.id
+            and f_unaccent (e.description) ilike '%' || f_unaccent ($4) || '%'
+        )
+      )
+      or exists (
+        select
+        from
+          ocr_search o
+        where
+          o."assetId" = asset.id
+          and f_unaccent (o.text) %>> f_unaccent ($5)
+      )
+    )
+    and not (
+      (
+        f_unaccent (asset."originalFileName") ilike '%' || f_unaccent ($6) || '%'
+        or exists (
+          select
+          from
+            asset_exif e
+          where
+            e."assetId" = asset.id
+            and f_unaccent (e.description) ilike '%' || f_unaccent ($7) || '%'
+        )
+      )
+      or exists (
+        select
+        from
+          ocr_search o
+        where
+          o."assetId" = asset.id
+          and f_unaccent (o.text) %>> f_unaccent ($8)
+          and strict_word_similarity (f_unaccent ($9), f_unaccent (o.text)) >= 1
+      )
+    )
+    and not false
+  )
+order by
+  greatest(
+    (
+      f_unaccent (asset."originalFileName") ilike '%' || f_unaccent ($10) || '%'
+    )::int,
+    (
+      select
+        (
+          f_unaccent (e.description) ilike '%' || f_unaccent ($11) || '%'
+        )::int
+      from
+        asset_exif e
+      where
+        e."assetId" = asset.id
+    ),
+    (
+      select
+        strict_word_similarity (f_unaccent ($12), f_unaccent (o.text))
+      from
+        ocr_search o
+      where
+        o."assetId" = asset.id
+    )
+  ) desc,
+  "asset"."fileCreatedAt" desc,
+  "asset"."id"
+limit
+  $13
+offset
+  $14
 commit
 
 -- SearchRepository.getStates

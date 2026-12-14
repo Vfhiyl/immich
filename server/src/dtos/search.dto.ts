@@ -482,6 +482,12 @@ const SearchAllSchema = BaseSearchWithResultsSchema.extend({
   language: z.string().optional().describe('Search language code'),
   page: z.int().min(1).optional().describe('Page number'),
   size: z.int().min(1).max(1000).default(100).describe('Number of results to return'),
+  lessRelevant: z
+    .boolean()
+    .optional()
+    .describe(
+      'Also the less relevant assets, after those that match: with only some of the words of the text in them, then the rest by smart search',
+    ),
 }).meta({ id: 'SearchAllDto' });
 
 export class SearchAllDto extends createZodDto(SearchAllSchema) {}
@@ -495,6 +501,9 @@ const SearchSectionSchema = z
 
 const SearchAllResponseSchema = SearchResponseSchema.extend({
   sections: z.array(SearchSectionSchema).describe('The sections of the assets of this page, in their order'),
+  lessRelevant: z
+    .boolean()
+    .describe('Whether less relevant assets follow the last page, which a search with lessRelevant gets too'),
 }).meta({ id: 'SearchAllResponseDto' });
 
 export class SearchAllResponseDto extends createZodDto(SearchAllResponseSchema) {}
