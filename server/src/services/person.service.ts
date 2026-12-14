@@ -776,9 +776,13 @@ export class PersonService extends BaseService {
 
   @OnJob({ name: JobName.PersonFileMigration, queue: QueueName.Migration })
   async handlePersonMigration({ ownerId, personGroupId }: JobOf<JobName.PersonFileMigration>): Promise<JobStatus> {
-    // files on a storage backend keep their key
+    // files on a storage backend keep their key: a thumbnail still on the local disk moves there
     if (this.storageBackendRepository.getBackendFor(StorageBackendRole.Derived)) {
-      return JobStatus.Skipped;
+      const file = await this.storageBackendRepository.getLocalPersonThumbnail(ownerId, personGroupId);
+      if (file) {
+        await this.moveToDerivedBackend(file);
+      }
+      return JobStatus.Success;
     }
 
     const person = await this.personRepository.getByGroupId({ ownerId, personGroupId });

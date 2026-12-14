@@ -405,20 +405,103 @@ describe(MediaService.name, () => {
   });
 
   describe('handleAssetMigration', () => {
-    it('should not move files on a storage backend', async () => {
-      mocks.storageBackend.configure([
-        {
-          id: 'derived',
-          driver: StorageBackendDriver.Local,
-          role: StorageBackendRole.Derived,
-          root: '/mnt/derived',
-          encrypted: false,
-        },
-      ]);
+    describe('with a backend for derived files', () => {
+      let root: string;
+      let local: string;
+      const file = {
+        path: '/data/thumbs/user/as/se/asset_thumbnail.webp',
+        backendId: 'media',
+        key: 'thumbs/user/as/se/asset_thumbnail.webp',
+        owner: { assetFileId: 'file-id' },
+      };
 
-      await expect(sut.handleAssetMigration({ id: 'asset-id' })).resolves.toBe(JobStatus.Skipped);
+      beforeEach(async () => {
+        root = await fs.mkdtemp(join(tmpdir(), 'immich-derived-'));
+        local = join(root, 'local-thumbnail.webp');
+        await fs.writeFile(local, 'thumbnail');
+        await fs.mkdir(join(root, 'derived'));
+        mocks.storageBackend.configure([
+          {
+            id: 'derived',
+            driver: StorageBackendDriver.Local,
+            role: StorageBackendRole.Derived,
+            root: join(root, 'derived'),
+            encrypted: false,
+          },
+        ]);
+        mocks.storageBackend.getLocalAssetFiles.mockResolvedValue([file]);
+        // the file on the local disk (the media location of the tests is not to be written to)
+        mocks.storageBackend.getLocalPath.mockReturnValue(local);
+      });
 
-      expect(mocks.assetJob.getForMigrationJob).not.toHaveBeenCalled();
+      afterEach(async () => {
+        await fs.rm(root, { recursive: true, force: true });
+      });
+
+      it('should move the derived files of an asset still on the local disk to the backend', async () => {
+        await expect(sut.handleAssetMigration({ id: 'asset-id' })).resolves.toBe(JobStatus.Success);
+
+        expect(mocks.storageBackend.getLocalAssetFiles).toHaveBeenCalledWith('asset-id');
+        const [[moved, stored]] = mocks.storageBackend.relocateDerivedFile.mock.calls;
+        expect(moved).toBe(file);
+        expect(stored).toEqual(
+          expect.objectContaining({
+            backendId: 'derived',
+            size: 9,
+            checksum: createHash('sha1').update('thumbnail').digest(),
+          }),
+        );
+        await expect(fs.readFile(join(root, 'derived', stored.key), 'utf8')).resolves.toBe('thumbnail');
+        // the local file only once the move is recorded
+        expect(mocks.job.queue).toHaveBeenCalledWith({
+          name: JobName.FileDelete,
+          data: { files: [], locations: [{ backendId: 'media', key: file.key }], immediate: true },
+        });
+        expect(mocks.assetJob.getForMigrationJob).not.toHaveBeenCalled();
+      });
+
+      it('should keep the local file, and delete the copy, when the file was made again meanwhile', async () => {
+        mocks.storageBackend.relocateDerivedFile.mockResolvedValue(false);
+
+        await sut.handleAssetMigration({ id: 'asset-id' });
+
+        const [[, stored]] = mocks.storageBackend.relocateDerivedFile.mock.calls;
+        expect(mocks.job.queue).toHaveBeenCalledWith({
+          name: JobName.FileDelete,
+          data: { files: [], locations: [{ backendId: 'derived', key: stored.key }], immediate: true },
+        });
+        await expect(fs.readFile(local, 'utf8')).resolves.toBe('thumbnail');
+      });
+
+      it('should skip a file that is not on the local disk', async () => {
+        await fs.rm(local);
+
+        await expect(sut.handleAssetMigration({ id: 'asset-id' })).resolves.toBe(JobStatus.Success);
+
+        expect(mocks.storageBackend.relocateDerivedFile).not.toHaveBeenCalled();
+        expect(mocks.job.queue).not.toHaveBeenCalled();
+      });
+
+      it('should queue the assets and people that have files on the local disk, and move profile images', async () => {
+        const profileImage = { ...file, owner: { userId: 'user-id' } };
+        mocks.storageBackend.streamAssetsWithLocalDerivedFiles.mockReturnValue(makeStream([{ id: 'asset-id' }]));
+        mocks.storageBackend.streamPeopleWithLocalThumbnail.mockReturnValue(
+          makeStream([{ ownerId: 'owner-id', personGroupId: 'group-id' }]),
+        );
+        mocks.storageBackend.getLocalProfileImages.mockResolvedValue([profileImage]);
+        mocks.job.getJobCounts.mockResolvedValue({ active: 2, waiting: 0 } as JobCounts);
+
+        await expect(sut.handleQueueMigration()).resolves.toBe(JobStatus.Success);
+
+        expect(mocks.job.queueAll).toHaveBeenCalledWith([
+          { name: JobName.AssetFileMigration, data: { id: 'asset-id' } },
+        ]);
+        expect(mocks.job.queueAll).toHaveBeenCalledWith([
+          { name: JobName.PersonFileMigration, data: { ownerId: 'owner-id', personGroupId: 'group-id' } },
+        ]);
+        expect(mocks.storageBackend.relocateDerivedFile).toHaveBeenCalledWith(profileImage, expect.anything());
+        expect(mocks.assetJob.streamForMigrationJob).not.toHaveBeenCalled();
+      });
     });
 
     it('should fail if asset does not exist', async () => {

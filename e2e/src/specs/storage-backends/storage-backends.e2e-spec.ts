@@ -953,3 +953,147 @@ describe('without storage backends', () => {
     await expect(environment.listStaging()).resolves.toEqual([]);
   });
 });
+
+describe('moving derived files made before a backend for derived files was configured', () => {
+  let environment: TestEnvironment;
+  let s3: S3Service;
+  let server: ImmichServer;
+  let api: Api;
+  let userId: string;
+  let photoId: string;
+  let videoId: string;
+  /**
+  The SHA-1 of what the server served of each before the move: the same must be served after (compared by checksum:
+  comparing megabytes byte by byte blocks the tests for seconds, past the server's keep-alive timeout)
+  */
+  const served = new Map<string, string>();
+  const expectServedAsBefore = async () => {
+    for (const path of Object.keys(paths())) {
+      const { status, body } = await api.download(path);
+      expect({ path, status, checksum: sha1(body) }).toEqual({ path, status: 200, checksum: served.get(path) });
+    }
+  };
+
+  const originalsOnly = (): LocalBackend[] => [
+    { id: 'originals', role: 'originals', s3: { service: s3, prefix: 'originals/' } },
+  ];
+  const withDerived = (): LocalBackend[] => [
+    ...originalsOnly(),
+    { id: 'derived', role: 'derived', s3: { service: s3, prefix: 'derived/' } },
+  ];
+  /** Every derived file: of assets (not sidecars), of people and the profile images */
+  const getDerivedFiles = () =>
+    environment.query<{ backendId: string; key: string; path: string; encryption: string | null }>(
+      `select "backendId", key, path, encode(encryption, 'hex') as encryption from asset_file where type != 'sidecar'
+       union all
+       select f."backendId", f.key, u."profileImagePath", encode(f.encryption, 'hex')
+       from user_profile_image_file f join "user" u on u.id = f."userId"`,
+    );
+  const paths = () => ({
+    [`/assets/${photoId}/thumbnail`]: 'thumbnail',
+    [`/assets/${photoId}/thumbnail?size=preview`]: 'preview',
+    [`/assets/${videoId}/video/playback`]: 'encoded video',
+    [`/users/${userId}/profile-image`]: 'profile image',
+  });
+
+  beforeAll(async () => {
+    environment = await TestEnvironment.create();
+    s3 = await S3Service.start(environment);
+    await environment.writeBackends(originalsOnly());
+    server = await ImmichServer.start(environment);
+    api = await Api.signUpAdmin();
+    ({
+      body: { id: userId },
+    } = await api.json<{ id: string }>('/users/me'));
+
+    ({ id: photoId } = await api.upload(photoPath, await readFile(photoPath)));
+    const { id: motionId } = await api.upload(motionPhotoPath, await readFile(motionPhotoPath));
+    const form = new FormData();
+    form.append('file', new Blob([new Uint8Array(await readFile(otherPhotoPath))]), 'profile.webp');
+    await api.raw('/users/profile-image', { method: 'POST', body: form });
+    await api.waitForIdleQueues({ timeout: 120_000 });
+    [{ id: videoId }] = await environment.query<{ id: string }>(
+      `select "livePhotoVideoId" as id from asset where id = $1`,
+      [motionId],
+    );
+  });
+
+  afterEach(({ task }) => {
+    if (task.result?.state === 'fail') {
+      printServerLogs(task.name, server);
+    }
+  });
+
+  afterAll(async () => {
+    await server?.stop();
+    s3?.stop();
+    await environment?.destroy();
+  });
+
+  it('should keep derived files on the local disk while no backend is configured for them', async () => {
+    const files = await getDerivedFiles();
+    // thumbnail and preview of the photo, of the motion photo, its encoded video, the profile image
+    expect(files).toHaveLength(6);
+    for (const file of files) {
+      expect(file.backendId).toBe('media');
+      await expect(stat(file.path)).resolves.toBeTruthy();
+    }
+    for (const path of Object.keys(paths())) {
+      const { status, body } = await api.download(path);
+      expect(status, path).toBe(200);
+      served.set(path, sha1(body));
+    }
+  });
+
+  it('should keep using them once a backend is configured, and tell the admin they can be moved', async () => {
+    await server.stop();
+    await environment.writeBackends(withDerived(), { keepMasterKey: true });
+    server = await ImmichServer.start(environment);
+
+    await expect(getDerivedFiles()).resolves.toEqual(
+      expect.arrayContaining([expect.objectContaining({ backendId: 'media' })]),
+    );
+    await expectServedAsBefore();
+    const notification = await eventually(async () => {
+      const { body } = await api.json<Array<{ title: string; description: string }>>('/notifications');
+      const found = body.find(({ title }) => title === 'Derived files can be moved to their storage backend');
+      expect(found).toBeDefined();
+      return found!;
+    });
+    expect(notification.description).toMatch(/^6 thumbnails, previews, encoded videos and other derived files \(/);
+    await expect(environment.listBackend('derived')).resolves.toEqual([]);
+  });
+
+  it('should move them to the backend with the migration job, encrypted, and remove them from the local disk', async () => {
+    const before = await getDerivedFiles();
+
+    const { status } = await api.json('/jobs/migration', { method: 'PUT', body: { command: 'start', force: false } });
+    expect(status).toBe(200);
+    await api.waitForIdleQueues({ timeout: 120_000 });
+
+    const after = await getDerivedFiles();
+    expect(after).toHaveLength(6);
+    for (const file of after) {
+      expect(file).toEqual(
+        expect.objectContaining({ backendId: 'derived', key: uuid, encryption: expect.any(String) }),
+      );
+    }
+    await expect(environment.listBackend('derived')).resolves.toEqual(
+      after.map(({ key }) => key).toSorted((a, b) => a.localeCompare(b)),
+    );
+    for (const file of before) {
+      await expect(stat(file.path)).rejects.toThrow('ENOENT');
+    }
+    await expectServedAsBefore();
+  });
+
+  it('should leave everything as it is when it runs again', async () => {
+    const before = await getDerivedFiles();
+
+    await api.json('/jobs/migration', { method: 'PUT', body: { command: 'start', force: false } });
+    await api.waitForIdleQueues();
+
+    await expect(getDerivedFiles()).resolves.toEqual(before);
+    await expect(environment.listBackend('derived')).resolves.toHaveLength(6);
+  });
+});

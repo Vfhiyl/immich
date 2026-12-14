@@ -424,6 +424,7 @@ export enum SystemMetadataKey {
   MemoryKills = 'memory-kills',
   JobHistoryAlerts = 'job-history-alerts',
   LibraryUnreachableAlerts = 'library-unreachable-alerts',
+  DerivedMigrationReminder = 'derived-migration-reminder',
 }
 
 export enum UserMetadataKey {

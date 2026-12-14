@@ -597,7 +597,7 @@ describe(PersonService.name, () => {
   });
 
   describe('handlePersonMigration', () => {
-    it('should not move person thumbnails on a storage backend', async () => {
+    it('should move a thumbnail still on the local disk to the backend for derived files', async () => {
       mocks.storageBackend.configure([
         {
           id: 'derived',
@@ -607,9 +607,29 @@ describe(PersonService.name, () => {
           encrypted: false,
         },
       ]);
+      const person = PersonFactory.create();
+      const file = {
+        path: '/data/thumbs/face.jpeg',
+        backendId: 'media',
+        key: 'thumbs/face.jpeg',
+        owner: { ownerId: person.ownerId, personGroupId: person.personGroupId },
+      };
+      mocks.storageBackend.getLocalPersonThumbnail.mockResolvedValue(file);
+      mocks.storageBackend.storeFile.mockResolvedValue({
+        backendId: 'derived',
+        key: 'new-key',
+        size: 1,
+        checksum: null,
+        encryption: null,
+      });
 
-      await expect(sut.handlePersonMigration(PersonFactory.create())).resolves.toBe(JobStatus.Skipped);
+      await expect(sut.handlePersonMigration(person)).resolves.toBe(JobStatus.Success);
 
+      expect(mocks.storageBackend.getLocalPersonThumbnail).toHaveBeenCalledWith(person.ownerId, person.personGroupId);
+      expect(mocks.storageBackend.relocateDerivedFile).toHaveBeenCalledWith(
+        file,
+        expect.objectContaining({ key: 'new-key' }),
+      );
       expect(mocks.person.getByGroupId).not.toHaveBeenCalled();
     });
 

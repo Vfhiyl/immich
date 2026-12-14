@@ -256,7 +256,7 @@
     "metadata_settings": "元数据设置",
     "metadata_settings_description": "管理元数据设置",
     "migration_job": "迁移",
-    "migration_job_description": "将媒体文件和人脸的缩略图迁移到最新的文件夹结构",
+    "migration_job_description": "将缩略图、预览图、转码视频和人脸缩略图移到它们该在的位置：最新的文件夹结构，或已配置的派生文件存储后端",
     "nightly_tasks_cluster_faces_setting_description": "对新检测到的人脸运行人脸识别",
     "nightly_tasks_cluster_new_faces_setting": "聚类新检测到的人脸",
     "nightly_tasks_database_cleanup_setting": "数据库清理任务",

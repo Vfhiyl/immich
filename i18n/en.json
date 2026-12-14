@@ -333,7 +333,7 @@
     "metadata_settings": "Metadata Settings",
     "metadata_settings_description": "Manage metadata settings",
     "migration_job": "Migration",
-    "migration_job_description": "Migrate thumbnails for assets and faces to the latest folder structure",
+    "migration_job_description": "Move thumbnails, previews, encoded videos and faces to where they belong: the latest folder structure, or the storage backend for derived files once one is configured",
     "nightly_tasks_cluster_faces_setting_description": "Run facial recognition on newly detected faces",
     "nightly_tasks_cluster_new_faces_setting": "Cluster new faces",
     "nightly_tasks_database_cleanup_setting": "Database cleanup tasks",

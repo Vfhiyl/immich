@@ -1,4 +1,5 @@
 import { randomBytes } from 'node:crypto';
+import type { Stats } from 'node:fs';
 import fs from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -14,8 +15,9 @@ import { EncryptedBlobStore } from 'src/repositories/encrypted-blob-store.js';
 import { MasterKeys, getMasterKeyId } from 'src/repositories/key-provider.js';
 import { StorageService } from 'src/services/storage.service.js';
 import { ImmichStartupError } from 'src/utils/misc.js';
+import { UserFactory } from 'test/factories/user.factory.js';
 import { mockEnvData } from 'test/repositories/config.repository.mock.js';
-import { ServiceMocks, newTestService } from 'test/utils.js';
+import { ServiceMocks, makeStream, newTestService } from 'test/utils.js';
 
 const file = (id: string, path: string) => ({ id, path });
 
@@ -699,6 +701,61 @@ describe(StorageService.name, () => {
       );
       expect(mocks.logger.warn).toHaveBeenCalledWith('Unable to remove directory from storage backend derived');
       await expect(fs.readdir(root)).resolves.toEqual(['directory']);
+    });
+  });
+
+  describe('remindDerivedMigration', () => {
+    const now = new Date('2026-12-14T00:00:00.000Z');
+
+    beforeEach(() => {
+      mocks.storageBackend.configure([
+        {
+          id: 'derived',
+          driver: StorageBackendDriver.Local,
+          role: StorageBackendRole.Derived,
+          root: '/mnt',
+          encrypted: false,
+        },
+      ]);
+      mocks.storageBackend.streamLocalDerivedKeys.mockReturnValue(
+        makeStream([{ key: 'thumbs/a.webp' }, { key: 'encoded-video/b.mp4' }]),
+      );
+      mocks.storage.stat.mockResolvedValue({ size: 1024 * 1024 } as Stats);
+      mocks.user.getAdmin.mockResolvedValue(UserFactory.create({ isAdmin: true }));
+      mocks.notification.create.mockResolvedValue({ id: 'n', createdAt: now } as never);
+      mocks.systemMetadata.get.mockResolvedValue(null);
+    });
+
+    it('should tell the admin how many derived files on the local disk can be moved, and how large they are', async () => {
+      await sut.remindDerivedMigration(now);
+
+      expect(mocks.notification.create).toHaveBeenCalledWith(
+        expect.objectContaining({ description: expect.stringMatching(/^2 thumbnails, .* \(2\.0 MiB\)/) }),
+      );
+      expect(mocks.systemMetadata.set).toHaveBeenCalledWith(SystemMetadataKey.DerivedMigrationReminder, {
+        notifiedAt: now.toISOString(),
+      });
+    });
+
+    it('should tell once a week at most', async () => {
+      mocks.systemMetadata.get.mockResolvedValue({
+        notifiedAt: new Date(now.getTime() - 6 * 24 * 3_600_000).toISOString(),
+      });
+
+      await sut.remindDerivedMigration(now);
+
+      expect(mocks.notification.create).not.toHaveBeenCalled();
+    });
+
+    it('should tell nothing without a backend for derived files, or with nothing on the local disk', async () => {
+      mocks.storageBackend.streamLocalDerivedKeys.mockReturnValue(makeStream([]));
+      await sut.remindDerivedMigration(now);
+
+      mocks.storageBackend.configure([]);
+      await sut.remindDerivedMigration(now);
+
+      expect(mocks.notification.create).not.toHaveBeenCalled();
+      expect(mocks.systemMetadata.set).not.toHaveBeenCalled();
     });
   });
 

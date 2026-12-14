@@ -178,6 +178,28 @@ export class MediaService extends BaseService {
       await this.storageCore.removeEmptyDirs(StorageFolder.EncodedVideo);
     }
 
+    // with a backend for derived files, the files go there: those still on the local disk, made before it was configured
+    if (this.storageBackendRepository.getBackendFor(StorageBackendRole.Derived)) {
+      for await (const assets of batched(this.storageBackendRepository.streamAssetsWithLocalDerivedFiles())) {
+        await this.jobRepository.queueAll(
+          assets.map((asset) => ({ name: JobName.AssetFileMigration, data: { id: asset.id } })),
+        );
+      }
+      for await (const people of batched(this.storageBackendRepository.streamPeopleWithLocalThumbnail())) {
+        await this.jobRepository.queueAll(
+          people.map(({ ownerId, personGroupId }) => ({
+            name: JobName.PersonFileMigration,
+            data: { ownerId, personGroupId },
+          })),
+        );
+      }
+      // (a few, one per user)
+      for (const file of await this.storageBackendRepository.getLocalProfileImages()) {
+        await this.moveToDerivedBackend(file);
+      }
+      return JobStatus.Success;
+    }
+
     for await (const assets of batched(this.assetJobRepository.streamForMigrationJob())) {
       await this.jobRepository.queueAll(
         assets.map((asset) => ({ name: JobName.AssetFileMigration, data: { id: asset.id } })),
@@ -198,9 +220,12 @@ export class MediaService extends BaseService {
 
   @OnJob({ name: JobName.AssetFileMigration, queue: QueueName.Migration })
   async handleAssetMigration({ id }: JobOf<JobName.AssetFileMigration>): Promise<JobStatus> {
-    // files on a storage backend keep their key
+    // files on a storage backend keep their key: those still on the local disk move there
     if (this.storageBackendRepository.getBackendFor(StorageBackendRole.Derived)) {
-      return JobStatus.Skipped;
+      for (const file of await this.storageBackendRepository.getLocalAssetFiles(id)) {
+        await this.moveToDerivedBackend(file);
+      }
+      return JobStatus.Success;
     }
 
     const { image } = await this.getConfig({ withCache: true });

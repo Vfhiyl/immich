@@ -24,6 +24,7 @@ import {
   NotificationLevel,
   NotificationType,
   QueueName,
+  StorageBackendRole,
   StorageFolder,
   SystemMetadataKey,
 } from 'src/enum.js';
@@ -32,8 +33,9 @@ import { PersonId } from 'src/repositories/person.repository.js';
 import { isBuiltinStorageBackend } from 'src/repositories/storage-backend.repository.js';
 import { BaseService } from 'src/services/base.service.js';
 import type { JobOf, SystemFlags } from 'src/types.js';
+import { asHumanReadable } from 'src/utils/bytes.js';
 import { generateMaintenanceSecret } from 'src/utils/maintenance.js';
-import { ImmichStartupError } from 'src/utils/misc.js';
+import { ImmichStartupError, handlePromiseError } from 'src/utils/misc.js';
 import { checkStorageSetup, probeStorageBackend } from 'src/utils/storage-setup.js';
 import { detectMediaLocation } from 'src/utils/storage.js';
 
@@ -46,6 +48,8 @@ const FILE_LOCATION_BATCH_SIZE = 5000;
 type FileWithPath = { id: string; path: string };
 
 const docsMessage = `Please see https://docs.immich.app/administration/system-integrity#folder-checks for more information.`;
+
+const DERIVED_MIGRATION_REMINDER_INTERVAL_MS = 7 * 24 * 60 * 60 * 1000;
 
 @Injectable()
 export class StorageService extends BaseService {
@@ -323,6 +327,61 @@ export class StorageService extends BaseService {
     } catch (error) {
       throw new ImmichStartupError(`Storage backend ${backendId} failed the startup check: ${error}`);
     }
+  }
+
+  @OnEvent({ name: 'AppBootstrap', workers: [ImmichWorker.Microservices] })
+  onBootstrapDerivedMigration() {
+    // (in the background: it reads the size of every local file)
+    handlePromiseError(this.remindDerivedMigration(), this.logger);
+  }
+
+  /**
+  Tell the admin, once a week at most, of derived files still on the local disk while a backend for derived files is
+  configured: made before it was. They keep working; the migration job moves them, when the admin wants to
+  */
+  async remindDerivedMigration(now = new Date()) {
+    if (!this.storageBackendRepository.getBackendFor(StorageBackendRole.Derived)) {
+      return;
+    }
+    const reminded = await this.systemMetadataRepository.get(SystemMetadataKey.DerivedMigrationReminder);
+    if (reminded && now.getTime() - Date.parse(reminded.notifiedAt) < DERIVED_MIGRATION_REMINDER_INTERVAL_MS) {
+      return;
+    }
+
+    let count = 0;
+    let bytes = 0;
+    const mediaLocation = StorageCore.getMediaLocation();
+    for await (const { key } of this.storageBackendRepository.streamLocalDerivedKeys()) {
+      if (!key) {
+        continue;
+      }
+      count++;
+      bytes += await this.storageRepository
+        .stat(join(mediaLocation, key))
+        .then(({ size }) => size)
+        .catch(() => 0);
+    }
+    if (count === 0) {
+      return;
+    }
+
+    const admin = await this.userRepository.getAdmin();
+    if (admin) {
+      const notification = await this.notificationRepository.create({
+        userId: admin.id,
+        type: NotificationType.SystemMessage,
+        level: NotificationLevel.Info,
+        title: 'Derived files can be moved to their storage backend',
+        description:
+          `${count} thumbnails, previews, encoded videos and other derived files (${asHumanReadable(bytes)}) are still ` +
+          'on the local disk of the server, made before the backend for derived files was configured. They keep ' +
+          'working; to move them to the backend, run the Migration job in Administration > Job Queues.',
+      });
+      this.websocketRepository.clientSend('on_notification', admin.id, mapNotification(notification));
+    }
+    await this.systemMetadataRepository.set(SystemMetadataKey.DerivedMigrationReminder, {
+      notifiedAt: now.toISOString(),
+    });
   }
 
   @OnEvent({ name: 'AppBootstrap', workers: [ImmichWorker.Microservices] })

@@ -636,6 +636,8 @@ export interface SystemMetadata extends Record<SystemMetadataKey, Record<string,
   [SystemMetadataKey.JobHistoryAlerts]: Record<string, string>;
   /** When the admin was last told that an import path of a library could not be read, by library and path */
   [SystemMetadataKey.LibraryUnreachableAlerts]: Record<string, string>;
+  /** When the admin was last told that derived files on the local disk can be moved to their backend */
+  [SystemMetadataKey.DerivedMigrationReminder]: { notifiedAt: string };
   [SystemMetadataKey.AdminOnboarding]: { isOnboarded: boolean };
   [SystemMetadataKey.FacialRecognitionState]: { lastRun?: string };
   [SystemMetadataKey.License]: { licenseKey: string; activationKey: string; activatedAt: Date };

@@ -132,6 +132,8 @@ Immich checks the file when it starts, and writes, reads back and deletes a prob
 
 Files stored before a backend was configured stay where they are and keep working: only new files go to the backend.
 
+Derived files made before a backend for derived files was configured can be moved to it, without making them again (no thumbnail generated, no video encoded anew): the administrator is notified, and runs the **Migration** job in **Administration → Job Queues** when it suits. Each file is stored on the backend and checked (size and checksum), then recorded there, and only then deleted from the local disk; a job that is stopped goes on with what is left when it runs again. Originals stay where they are.
+
 ### Azure Blob Storage
 
 Azure Blob Storage does not speak the S3 protocol; the `azure` driver uses its own API instead. Everything else on this page applies the same way: roles, encryption, deletion delays, replicas and checks.

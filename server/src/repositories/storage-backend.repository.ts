@@ -4,7 +4,7 @@ import { Kysely, sql } from 'kysely';
 import { InjectKysely } from 'nestjs-kysely';
 import { randomUUID } from 'node:crypto';
 import { createReadStream, createWriteStream } from 'node:fs';
-import { link, mkdir, readFile, rm } from 'node:fs/promises';
+import { link, mkdir, open, readFile, rm } from 'node:fs/promises';
 import { extname, join, resolve } from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -17,7 +17,7 @@ import {
   StorageBackendsConfig,
   StorageBackendsConfigSchema,
 } from 'src/dtos/storage-backend-config.dto.js';
-import { BuiltinStorageBackend, StorageBackendDriver, StorageBackendRole } from 'src/enum.js';
+import { AssetFileType, BuiltinStorageBackend, StorageBackendDriver, StorageBackendRole } from 'src/enum.js';
 import { AzureBlobStore, createAzureContainerClient } from 'src/repositories/azure-blob-store.js';
 import { BlobExpectation, BlobNotFoundError, BlobRange, BlobStore } from 'src/repositories/blob-store.js';
 import { EncryptedBlobStore } from 'src/repositories/encrypted-blob-store.js';
@@ -71,6 +71,13 @@ export interface OutputFile extends AsyncDisposable {
 }
 
 export type StoredFile = StorageLocation & { size: number | null; checksum: Buffer | null; encryption: Buffer | null };
+
+/** What a derived file belongs to: a file of an asset, the thumbnail of a person, or the profile image of a user */
+export type DerivedFileOwner =
+  { assetFileId: string } | { ownerId: string; personGroupId: string } | { userId: string };
+
+/** A derived file on the local disk of the server (in the media location), and what it belongs to */
+export type LocalDerivedFile = StorageLocation & { path: string; owner: DerivedFileOwner };
 
 /** A blob on a backend that does not keep files on the local filesystem */
 export interface RemoteBlob {
@@ -438,12 +445,20 @@ export class StorageBackendRepository {
       return { ...StorageCore.getStorageLocation(path), size: null, checksum: null, encryption: null };
     }
 
-    const key = randomUUID();
-    await this.registerWrite(backendId, key);
-    const { size, sha1, encryption } = await this.getWriteStore(backendId).put(key, createReadStream(path), {
-      manifest: { path, ...manifest },
-    });
-    return { backendId, key, size, checksum: sha1, encryption: encryption ?? null };
+    // opened first, so that a file that cannot be read fails here rather than in a stream nothing listens to yet
+    const file = await open(path);
+    try {
+      const key = randomUUID();
+      await this.registerWrite(backendId, key);
+      const { size, sha1, encryption } = await this.getWriteStore(backendId).put(
+        key,
+        file.createReadStream({ autoClose: false }),
+        { manifest: { path, ...manifest } },
+      );
+      return { backendId, key, size, checksum: sha1, encryption: encryption ?? null };
+    } finally {
+      await file.close();
+    }
   }
 
   /**
@@ -764,6 +779,155 @@ export class StorageBackendRepository {
       .values({ backendId, key, notBefore, isOriginal: false, isWrite: true })
       .onConflict((oc) => oc.columns(['backendId', 'key']).doNothing())
       .execute();
+  }
+
+  /**
+  The files of an asset that are derived (thumbnails, previews, full size images, encoded videos) and still on the
+  local disk: recorded before a backend for derived files was configured. Sidecars are originals, not derived.
+  */
+  @GenerateSql({ params: [DummyValue.UUID] })
+  async getLocalAssetFiles(assetId: string): Promise<LocalDerivedFile[]> {
+    const files = await this.db
+      .selectFrom('asset_file')
+      .select(['id', 'path', 'backendId', 'key'])
+      .where('assetId', '=', assetId)
+      .where('backendId', '=', BuiltinStorageBackend.Media)
+      .where('type', '!=', AssetFileType.Sidecar)
+      .execute();
+    return files.map(({ id, path, backendId, key }) => ({
+      path,
+      backendId: backendId!,
+      key: key!,
+      owner: { assetFileId: id },
+    }));
+  }
+
+  /** The thumbnail of a person, if it is still on the local disk */
+  @GenerateSql({ params: [DummyValue.UUID, DummyValue.UUID] })
+  async getLocalPersonThumbnail(ownerId: string, personGroupId: string): Promise<LocalDerivedFile | undefined> {
+    const file = await this.db
+      .selectFrom('person_thumbnail_file')
+      .innerJoin('person', (join) =>
+        join
+          .onRef('person.ownerId', '=', 'person_thumbnail_file.ownerId')
+          .onRef('person.personGroupId', '=', 'person_thumbnail_file.personGroupId'),
+      )
+      .select(['person.thumbnailPath as path', 'person_thumbnail_file.backendId', 'person_thumbnail_file.key'])
+      .where('person_thumbnail_file.ownerId', '=', ownerId)
+      .where('person_thumbnail_file.personGroupId', '=', personGroupId)
+      .where('person_thumbnail_file.backendId', '=', BuiltinStorageBackend.Media)
+      .executeTakeFirst();
+    return file && { ...file, owner: { ownerId, personGroupId } };
+  }
+
+  /** The profile images still on the local disk */
+  @GenerateSql()
+  async getLocalProfileImages(): Promise<LocalDerivedFile[]> {
+    const files = await this.db
+      .selectFrom('user_profile_image_file')
+      .innerJoin('user', 'user.id', 'user_profile_image_file.userId')
+      .select([
+        'user.id',
+        'user.profileImagePath as path',
+        'user_profile_image_file.backendId',
+        'user_profile_image_file.key',
+      ])
+      .where('user_profile_image_file.backendId', '=', BuiltinStorageBackend.Media)
+      .execute();
+    return files.map(({ id, path, backendId, key }) => ({ path, backendId, key, owner: { userId: id } }));
+  }
+
+  /** The assets that have derived files on the local disk, trashed ones too */
+  @GenerateSql({ params: [], stream: true })
+  streamAssetsWithLocalDerivedFiles() {
+    return this.db
+      .selectFrom('asset_file')
+      .select('assetId as id')
+      .distinct()
+      .where('backendId', '=', BuiltinStorageBackend.Media)
+      .where('type', '!=', AssetFileType.Sidecar)
+      .stream();
+  }
+
+  /** The people whose thumbnail is on the local disk */
+  @GenerateSql({ params: [], stream: true })
+  streamPeopleWithLocalThumbnail() {
+    return this.db
+      .selectFrom('person_thumbnail_file')
+      .select(['ownerId', 'personGroupId'])
+      .where('backendId', '=', BuiltinStorageBackend.Media)
+      .stream();
+  }
+
+  /** The keys (in the media location) of all derived files on the local disk */
+  @GenerateSql({ params: [], stream: true })
+  streamLocalDerivedKeys() {
+    return this.db
+      .selectFrom('asset_file')
+      .select('key')
+      .where('backendId', '=', BuiltinStorageBackend.Media)
+      .where('type', '!=', AssetFileType.Sidecar)
+      .unionAll((eb) =>
+        eb.selectFrom('person_thumbnail_file').select('key').where('backendId', '=', BuiltinStorageBackend.Media),
+      )
+      .unionAll((eb) =>
+        eb.selectFrom('user_profile_image_file').select('key').where('backendId', '=', BuiltinStorageBackend.Media),
+      )
+      .stream();
+  }
+
+  /**
+  Record a derived file as stored at [to] instead of its local location, if it is still recorded there (it may have
+  been made again meanwhile). Returns whether it was
+  */
+  @GenerateSql({
+    params: [
+      {
+        path: DummyValue.STRING,
+        backendId: DummyValue.STRING,
+        key: DummyValue.STRING,
+        owner: { assetFileId: DummyValue.UUID },
+      },
+      { backendId: DummyValue.STRING, key: DummyValue.STRING, size: 1, checksum: DummyValue.BUFFER, encryption: null },
+    ],
+  })
+  async relocateDerivedFile(file: LocalDerivedFile, to: StoredFile): Promise<boolean> {
+    const values = {
+      backendId: to.backendId,
+      key: to.key,
+      size: to.size,
+      checksum: to.checksum,
+      encryption: to.encryption,
+    };
+    const { owner, backendId, key } = file;
+    let result;
+    if ('assetFileId' in owner) {
+      result = await this.db
+        .updateTable('asset_file')
+        .set(values)
+        .where('id', '=', owner.assetFileId)
+        .where('backendId', '=', backendId)
+        .where('key', '=', key)
+        .executeTakeFirst();
+    } else if ('userId' in owner) {
+      result = await this.db
+        .updateTable('user_profile_image_file')
+        .set(values)
+        .where('userId', '=', owner.userId)
+        .where('backendId', '=', backendId)
+        .where('key', '=', key)
+        .executeTakeFirst();
+    } else {
+      result = await this.db
+        .updateTable('person_thumbnail_file')
+        .set(values)
+        .where('ownerId', '=', owner.ownerId)
+        .where('personGroupId', '=', owner.personGroupId)
+        .where('backendId', '=', backendId)
+        .where('key', '=', key)
+        .executeTakeFirst();
+    }
+    return Number(result.numUpdatedRows) > 0;
   }
 
   @GenerateSql()

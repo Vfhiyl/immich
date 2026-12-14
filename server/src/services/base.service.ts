@@ -9,7 +9,7 @@ import { UserAdmin } from 'src/database.js';
 import { mapLoginResponse } from 'src/dtos/auth.dto.js';
 import { SystemConfig } from 'src/dtos/config.dto.js';
 import { LoginCodeResponseDto } from 'src/dtos/login-code.dto.js';
-import { JobName } from 'src/enum.js';
+import { JobName, StorageBackendRole } from 'src/enum.js';
 import { AccessRepository } from 'src/repositories/access.repository.js';
 import { ActivityRepository } from 'src/repositories/activity.repository.js';
 import { AlbumUserRepository } from 'src/repositories/album-user.repository.js';
@@ -60,7 +60,12 @@ import { SessionRepository } from 'src/repositories/session.repository.js';
 import { SharedLinkAssetRepository } from 'src/repositories/shared-link-asset.repository.js';
 import { SharedLinkRepository } from 'src/repositories/shared-link.repository.js';
 import { StackRepository } from 'src/repositories/stack.repository.js';
-import { StorageBackendRepository, isBuiltinStorageBackend } from 'src/repositories/storage-backend.repository.js';
+import {
+  LocalDerivedFile,
+  StorageBackendRepository,
+  StoredFile,
+  isBuiltinStorageBackend,
+} from 'src/repositories/storage-backend.repository.js';
 import { StorageCheckRepository } from 'src/repositories/storage-check.repository.js';
 import { OriginalRecovery, StorageDeletionRepository } from 'src/repositories/storage-deletion.repository.js';
 import { StorageReplicaRepository } from 'src/repositories/storage-replica.repository.js';
@@ -459,6 +464,43 @@ export class BaseService {
       }
       throw error;
     }
+  }
+
+  /**
+  Move a derived file from the local disk to the backend for derived files: stored there under a new key (checked by
+  size and checksum, as every stored file), recorded there if it is still recorded on the local disk (it may have been
+  made again meanwhile), and only then deleted from the local disk. Interrupted anywhere, what is recorded is complete;
+  run again, it goes on with what is left. Returns whether it was moved
+  */
+  protected async moveToDerivedBackend(file: LocalDerivedFile): Promise<boolean> {
+    const path = this.storageBackendRepository.getLocalPath({
+      path: file.path,
+      backendId: file.backendId,
+      key: file.key,
+    });
+    let stored: StoredFile;
+    try {
+      stored = await this.storageBackendRepository.storeFile(StorageBackendRole.Derived, path);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+        this.logger.warn(`Derived file ${path} is not on the local disk, not moved to the storage backend`);
+        return false;
+      }
+      throw error;
+    }
+
+    const moved = await this.recordStoredFiles([stored], () =>
+      this.storageBackendRepository.relocateDerivedFile(file, stored),
+    );
+    // the local file once moved; else the copy, which nothing records
+    const unused = moved
+      ? { backendId: file.backendId, key: file.key }
+      : { backendId: stored.backendId, key: stored.key };
+    await this.jobRepository.queue({
+      name: JobName.FileDelete,
+      data: { files: [], locations: [unused], immediate: true },
+    });
+    return moved;
   }
 
   protected async createLoginResponse(

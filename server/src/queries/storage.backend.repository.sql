@@ -13,6 +13,99 @@ values
   ($1, $2, $3, $4, $5)
 on conflict ("backendId", "key") do nothing
 
+-- StorageBackendRepository.getLocalAssetFiles
+select
+  "id",
+  "path",
+  "backendId",
+  "key"
+from
+  "asset_file"
+where
+  "assetId" = $1
+  and "backendId" = $2
+  and "type" != $3
+
+-- StorageBackendRepository.getLocalPersonThumbnail
+select
+  "person"."thumbnailPath" as "path",
+  "person_thumbnail_file"."backendId",
+  "person_thumbnail_file"."key"
+from
+  "person_thumbnail_file"
+  inner join "person" on "person"."ownerId" = "person_thumbnail_file"."ownerId"
+  and "person"."personGroupId" = "person_thumbnail_file"."personGroupId"
+where
+  "person_thumbnail_file"."ownerId" = $1
+  and "person_thumbnail_file"."personGroupId" = $2
+  and "person_thumbnail_file"."backendId" = $3
+
+-- StorageBackendRepository.getLocalProfileImages
+select
+  "user"."id",
+  "user"."profileImagePath" as "path",
+  "user_profile_image_file"."backendId",
+  "user_profile_image_file"."key"
+from
+  "user_profile_image_file"
+  inner join "user" on "user"."id" = "user_profile_image_file"."userId"
+where
+  "user_profile_image_file"."backendId" = $1
+
+-- StorageBackendRepository.streamAssetsWithLocalDerivedFiles
+select distinct
+  "assetId" as "id"
+from
+  "asset_file"
+where
+  "backendId" = $1
+  and "type" != $2
+
+-- StorageBackendRepository.streamPeopleWithLocalThumbnail
+select
+  "ownerId",
+  "personGroupId"
+from
+  "person_thumbnail_file"
+where
+  "backendId" = $1
+
+-- StorageBackendRepository.streamLocalDerivedKeys
+select
+  "key"
+from
+  "asset_file"
+where
+  "backendId" = $1
+  and "type" != $2
+union all
+select
+  "key"
+from
+  "person_thumbnail_file"
+where
+  "backendId" = $3
+union all
+select
+  "key"
+from
+  "user_profile_image_file"
+where
+  "backendId" = $4
+
+-- StorageBackendRepository.relocateDerivedFile
+update "asset_file"
+set
+  "backendId" = $1,
+  "key" = $2,
+  "size" = $3,
+  "checksum" = $4,
+  "encryption" = $5
+where
+  "id" = $6
+  and "backendId" = $7
+  and "key" = $8
+
 -- StorageBackendRepository.getRegistered
 select
   "id",

@@ -735,6 +735,16 @@ describe(StorageBackendRepository.name, () => {
         },
       ]);
 
+    it('should fail to store a file that is not there, without an error that nothing handles', async () => {
+      configureDerived();
+
+      await expect(
+        sut.storeFile(StorageBackendRole.Derived, join(directory, 'media', 'thumbs', 'missing.webp')),
+      ).rejects.toThrow(expect.objectContaining({ code: 'ENOENT' }));
+      // nothing was written to the backend
+      await expect(fs.readdir(join(directory, 'derived')).catch(() => [])).resolves.toEqual([]);
+    });
+
     it('should write to the path itself when no backend is configured for the role', async () => {
       const path = join(directory, 'media', 'thumbs', 'a_preview.jpeg');
       await using output = await sut.createOutput(StorageBackendRole.Derived, path);
